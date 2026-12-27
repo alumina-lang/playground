@@ -1,0 +1,15 @@
+//! The Alumina playground
+//!
+//! There are two kinds of servers: `web` is what browsers talk to, and `runner` is where programs
+//! are compiled and run (see [runner]).
+
+fn main(args: &[&[u8]]) {
+    let command = if args.len() > 1 { args[1] } else { "" };
+    switch command {
+        "runner" => runner::serve(),
+        _ => {
+            eprintln!("Usage: playground runner");
+            std::process::exit(2);
+        }
+    }
+}

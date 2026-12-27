@@ -1,0 +1,303 @@
+//! What programs in the sandbox can do
+//!
+//! The same policy is for the compiler (which reads source code that anybody could have written) and
+//! for the program that comes out of it. The program can use the network, which consists of itself
+//! only: see [runner::loopback].
+//!
+//! No layer relies on another one:
+//!
+//! |                          | seccomp | Landlock  | container              |
+//! |--------------------------|---------|-----------|------------------------|
+//! | other files              |         | yes       | read-only, not root    |
+//! | network                  | yes     | since 6.7 | (network policy)       |
+//! | signals to the runner    | yes     | since 6.12| it is PID 1            |
+//! | the runner's memory      | yes     | yes       | it is not dumpable     |
+//! | namespaces, capabilities | yes     |           | none, no new ones      |
+//! | what is left afterwards  | yes     | yes       | all are killed         |
+
+use std::io::Result;
+use sandbox::landlock;
+use sandbox::seccomp;
+use sandbox::seccomp::{Filter, Action, int_is, int_has, long_is, long_has};
+
+/// The directory that a program is started in. It has nothing but the source code and the program.
+const WORK_DIR: &[u8] = "/work";
+/// A directory for temporary files that every program expects.
+const TEMP_DIR: &[u8] = "/tmp";
+
+/// Deny access to all files but those that a program may need.
+fn restrict_files(version: i32, sysroot: &[u8]) -> Result<()> {
+    use landlock::{READ, READ_FILE, WRITE_FILE, EXECUTE, READ_WRITE, IOCTL_DEV};
+
+    let rules = landlock::Ruleset::new(version)?;
+    defer rules.close();
+
+    for dir in ["/usr", "/bin", "/lib", "/lib64"] {
+        rules.allow_path_if_exists(dir, READ | EXECUTE)?;
+    }
+    rules.allow_path_if_exists(sysroot, READ)?;
+    rules.allow_path(WORK_DIR, READ_WRITE | EXECUTE)?;
+    rules.allow_path(TEMP_DIR, READ_WRITE | EXECUTE)?;
+
+    for file in ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty"] {
+        rules.allow_path_if_exists(file, READ_FILE | WRITE_FILE | IOCTL_DEV)?;
+    }
+    for file in [
+        "/etc/alternatives", "/etc/debian_version", "/etc/group", "/etc/host.conf", "/etc/hostname",
+        "/etc/hosts", "/etc/issue", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
+        "/etc/localtime", "/etc/lsb-release", "/etc/nsswitch.conf", "/etc/os-release", "/etc/passwd",
+        "/etc/protocols", "/etc/services", "/etc/shells", "/etc/timezone",
+        // Not all of /proc: other files there tell about the machine, or how the pod is set up.
+        "/proc/cpuinfo", "/proc/filesystems", "/proc/loadavg", "/proc/meminfo", "/proc/stat",
+        "/proc/uptime", "/proc/version", "/proc/sys/kernel/hostname", "/proc/sys/kernel/osrelease",
+        "/proc/sys/kernel/ostype", "/proc/sys/kernel/pid_max", "/proc/sys/kernel/random",
+        "/proc/sys/kernel/version", "/proc/sys/vm/overcommit_memory",
+        "/proc/self/cmdline", "/proc/self/comm", "/proc/self/environ", "/proc/self/fd",
+        "/proc/self/io", "/proc/self/limits", "/proc/self/maps", "/proc/self/smaps_rollup",
+        "/proc/self/stat", "/proc/self/statm", "/proc/self/status", "/proc/self/task"
+    ] {
+        rules.allow_path_if_exists(file, READ)?;
+    }
+
+    rules.restrict_self()
+}
+
+// (The bindings do not have these for both architectures.)
+const _SYS_FCHMODAT2: libc::c_long = 452;
+#[cfg(target_arch = "aarch64")]
+{
+    const _SYS_SENDFILE: libc::c_long = 71;
+    const _SYS_FADVISE64: libc::c_long = 223;
+}
+#[cfg(target_arch = "x86_64")]
+{
+    const _SYS_SENDFILE: libc::c_long = 40;
+    const _SYS_FADVISE64: libc::c_long = 221;
+}
+
+/// System calls that are always fine: they are about the process itself, or files that Landlock has
+/// a say about.
+static _ALLOWED: &[libc::c_long] = &[
+    // Files
+    libc::SYS_read, libc::SYS_write, libc::SYS_readv, libc::SYS_writev, libc::SYS_pread64,
+    libc::SYS_pwrite64, libc::SYS_preadv, libc::SYS_pwritev, libc::SYS_preadv2, libc::SYS_pwritev2,
+    libc::SYS_close, libc::SYS_close_range, libc::SYS_openat, libc::SYS_openat2, libc::SYS_lseek,
+    libc::SYS_fstat, libc::SYS_newfstatat, libc::SYS_statx, libc::SYS_statfs, libc::SYS_fstatfs,
+    libc::SYS_faccessat, libc::SYS_faccessat2, libc::SYS_readlinkat, libc::SYS_getdents64,
+    libc::SYS_getcwd, libc::SYS_chdir, libc::SYS_fchdir, libc::SYS_mkdirat, libc::SYS_unlinkat,
+    libc::SYS_renameat, libc::SYS_renameat2, libc::SYS_linkat, libc::SYS_symlinkat, libc::SYS_mknodat,
+    libc::SYS_fchmod, libc::SYS_fchmodat, _SYS_FCHMODAT2, libc::SYS_fchown, libc::SYS_fchownat,
+    libc::SYS_ftruncate, libc::SYS_truncate, libc::SYS_fallocate, libc::SYS_fsync,
+    libc::SYS_fdatasync, libc::SYS_utimensat, libc::SYS_umask, libc::SYS_flock, libc::SYS_fcntl,
+    libc::SYS_dup, libc::SYS_dup3, libc::SYS_pipe2, _SYS_SENDFILE, libc::SYS_copy_file_range,
+    _SYS_FADVISE64, libc::SYS_readahead, libc::SYS_getxattr, libc::SYS_lgetxattr,
+    libc::SYS_fgetxattr, libc::SYS_listxattr, libc::SYS_llistxattr, libc::SYS_flistxattr,
+    // Memory
+    libc::SYS_mmap, libc::SYS_munmap, libc::SYS_mprotect, libc::SYS_mremap, libc::SYS_madvise,
+    libc::SYS_brk, libc::SYS_mincore, libc::SYS_msync, libc::SYS_mlock, libc::SYS_mlock2,
+    libc::SYS_munlock, libc::SYS_membarrier, libc::SYS_memfd_create, libc::SYS_mseal,
+    // Processes and threads
+    libc::SYS_set_robust_list, libc::SYS_get_robust_list, libc::SYS_set_tid_address, libc::SYS_rseq,
+    libc::SYS_execve, libc::SYS_execveat, libc::SYS_exit, libc::SYS_exit_group, libc::SYS_wait4,
+    libc::SYS_waitid, libc::SYS_getpid, libc::SYS_getppid, libc::SYS_gettid, libc::SYS_getuid,
+    libc::SYS_geteuid, libc::SYS_getgid, libc::SYS_getegid, libc::SYS_getresuid,
+    libc::SYS_getresgid, libc::SYS_getgroups, libc::SYS_getpgid, libc::SYS_setpgid,
+    libc::SYS_getsid, libc::SYS_setsid, libc::SYS_getrlimit, libc::SYS_getrusage, libc::SYS_times,
+    libc::SYS_sysinfo, libc::SYS_uname, libc::SYS_getpriority, libc::SYS_sched_yield,
+    libc::SYS_sched_getaffinity, libc::SYS_sched_getscheduler, libc::SYS_sched_getparam,
+    libc::SYS_sched_get_priority_max, libc::SYS_sched_get_priority_min,
+    libc::SYS_sched_rr_get_interval, libc::SYS_getcpu, libc::SYS_capget,
+    // Signals
+    libc::SYS_rt_sigaction, libc::SYS_rt_sigprocmask, libc::SYS_rt_sigreturn,
+    libc::SYS_rt_sigpending, libc::SYS_rt_sigsuspend, libc::SYS_rt_sigtimedwait,
+    libc::SYS_sigaltstack, libc::SYS_restart_syscall,
+    // Time
+    libc::SYS_nanosleep, libc::SYS_clock_nanosleep, libc::SYS_clock_gettime, libc::SYS_clock_getres,
+    libc::SYS_gettimeofday, libc::SYS_getitimer, libc::SYS_setitimer, libc::SYS_timer_create,
+    libc::SYS_timer_settime, libc::SYS_timer_gettime, libc::SYS_timer_getoverrun,
+    libc::SYS_timer_delete, libc::SYS_timerfd_create, libc::SYS_timerfd_settime,
+    libc::SYS_timerfd_gettime,
+    // Waiting for things
+    libc::SYS_ppoll, libc::SYS_pselect6, libc::SYS_epoll_create1, libc::SYS_epoll_ctl,
+    libc::SYS_epoll_pwait, libc::SYS_epoll_pwait2, libc::SYS_eventfd2, libc::SYS_signalfd4,
+    libc::SYS_inotify_init1, libc::SYS_inotify_add_watch, libc::SYS_inotify_rm_watch,
+    libc::SYS_getrandom,
+    // Sockets that there are already
+    libc::SYS_accept, libc::SYS_accept4, libc::SYS_getsockname, libc::SYS_getpeername,
+    libc::SYS_getsockopt, libc::SYS_shutdown, libc::SYS_recvfrom, libc::SYS_recvmsg,
+    libc::SYS_recvmmsg
+];
+
+#[cfg(target_arch = "x86_64")]
+static _ALLOWED_LEGACY: &[libc::c_long] = &[
+    libc::SYS_open, libc::SYS_creat, libc::SYS_stat, libc::SYS_lstat, libc::SYS_access,
+    libc::SYS_readlink, libc::SYS_getdents, libc::SYS_mkdir, libc::SYS_rmdir, libc::SYS_unlink,
+    libc::SYS_rename, libc::SYS_link, libc::SYS_symlink, libc::SYS_mknod, libc::SYS_chmod,
+    libc::SYS_chown, libc::SYS_lchown, libc::SYS_utime, libc::SYS_utimes, libc::SYS_futimesat,
+    libc::SYS_dup2, libc::SYS_pipe, libc::SYS_getpgrp, libc::SYS_time, libc::SYS_alarm,
+    libc::SYS_pause, libc::SYS_poll, libc::SYS_select, libc::SYS_epoll_create, libc::SYS_epoll_wait,
+    libc::SYS_eventfd, libc::SYS_signalfd, libc::SYS_inotify_init, libc::SYS_arch_prctl
+];
+
+/// System calls that the runner carries out for the program, or counts
+static _SOCKET_CALLS: &[libc::c_long] = &[
+    libc::SYS_socket, libc::SYS_connect, libc::SYS_bind, libc::SYS_listen
+];
+
+const _CLONE_NAMESPACES: u64 = (
+    libc::CLONE_NEWNS | libc::CLONE_NEWCGROUP | libc::CLONE_NEWUTS | libc::CLONE_NEWIPC
+    | libc::CLONE_NEWUSER | libc::CLONE_NEWPID | libc::CLONE_NEWNET
+) as u32 as u64;
+
+const _MSG_FASTOPEN: u32 = 0x20000000;
+
+/// The filter that is about system calls that the [runner::supervisor] has to see.
+///
+/// A second filter ([restrict_calls]) allows these. If both have something to say, the stricter one
+/// has its way.
+fn notify_filter() -> Filter {
+    let filter = Filter::new(Action::allow());
+
+    filter.rule(_SOCKET_CALLS, Action::notify());
+    // `send`, and `sendto` without an address, are the same as `write`
+    filter.rule_if(libc::SYS_sendto, &[long_is(4, 0)], Action::allow());
+    filter.rule(&[libc::SYS_sendto], Action::notify());
+
+    filter.rule(&[libc::SYS_clone], Action::notify());
+    #[cfg(target_arch = "x86_64")]
+    filter.rule(&[libc::SYS_fork, libc::SYS_vfork], Action::notify());
+
+    filter
+}
+
+/// Deny all system calls but the harmless ones that programs use.
+///
+/// `network` is whether [notify_filter] is there, without which the program must not have sockets.
+fn restrict_calls(network: bool) -> Result<()> {
+    // Most programs treat EPERM as a reason to do without.
+    let filter = Filter::new(Action::errno(libc::EPERM));
+    defer filter.free();
+
+    filter.allow(_ALLOWED);
+    #[cfg(target_arch = "x86_64")]
+    filter.allow(_ALLOWED_LEGACY);
+
+    // No namespaces. libc falls back to `clone`, whose flags a filter can see, from `clone3`.
+    filter.rule_if(libc::SYS_clone, &[long_has(0, _CLONE_NAMESPACES, 0)], Action::allow());
+    filter.rule(&[libc::SYS_clone3], Action::errno(libc::ENOSYS));
+    #[cfg(target_arch = "x86_64")]
+    filter.allow(&[libc::SYS_fork, libc::SYS_vfork]);
+
+    // These only need the same user to affect a process, and the runner is one of those.
+    for call in [
+        libc::SYS_prlimit64, libc::SYS_sched_setaffinity, libc::SYS_sched_setscheduler,
+        libc::SYS_sched_setparam
+    ] {
+        filter.rule_if(call, &[int_is(0, 0)], Action::allow());
+    }
+    filter.rule_if(
+        libc::SYS_setpriority,
+        &[int_is(0, libc::PRIO_PROCESS as i64), int_is(1, 0)],
+        Action::allow()
+    );
+    for call in [
+        libc::SYS_kill, libc::SYS_tkill, libc::SYS_tgkill, libc::SYS_rt_sigqueueinfo,
+        libc::SYS_rt_tgsigqueueinfo
+    ] {
+        filter.rule_if(call, &[int_is(0, 1)], Action::errno(libc::EPERM));
+        filter.allow(&[call]);
+    }
+
+    // Futexes without the parts for priority inheritance, where there have been several holes
+    for op in [
+        libc::FUTEX_WAIT, libc::FUTEX_WAKE, libc::FUTEX_REQUEUE, libc::FUTEX_CMP_REQUEUE,
+        libc::FUTEX_WAKE_OP, libc::FUTEX_WAIT_BITSET, libc::FUTEX_WAKE_BITSET
+    ] {
+        // (With or without FUTEX_PRIVATE_FLAG and FUTEX_CLOCK_REALTIME)
+        filter.rule_if(libc::SYS_futex, &[int_has(1, ~0x180u32, op as u32)], Action::allow());
+    }
+    filter.rule(&[libc::SYS_futex], Action::errno(libc::ENOSYS));
+
+    // Terminals (0x54xx), without the ways to type for somebody else
+    for request in [libc::TIOCSTI, libc::TIOCLINUX, libc::TIOCCONS] {
+        filter.rule_if(libc::SYS_ioctl, &[int_is(1, request as i64)], Action::errno(libc::EPERM));
+    }
+    filter.rule_if(libc::SYS_ioctl, &[int_has(1, 0xffffff00, 0x5400)], Action::allow());
+    filter.rule(&[libc::SYS_ioctl], Action::errno(libc::ENOTTY));
+
+    for option in [
+        libc::PR_SET_NAME, libc::PR_GET_NAME, libc::PR_SET_PDEATHSIG, libc::PR_GET_PDEATHSIG,
+        libc::PR_GET_DUMPABLE, libc::PR_CAPBSET_READ, libc::PR_SET_NO_NEW_PRIVS,
+        libc::PR_GET_NO_NEW_PRIVS, libc::PR_GET_SECCOMP, libc::PR_SET_TIMERSLACK,
+        libc::PR_GET_TIMERSLACK, libc::PR_SET_VMA
+    ] {
+        filter.rule_if(libc::SYS_prctl, &[int_is(0, option as i64)], Action::allow());
+    }
+    filter.rule(&[libc::SYS_prctl], Action::errno(libc::EINVAL));
+
+    // (Asking for it)
+    filter.rule_if(libc::SYS_personality, &[int_is(0, 0xffffffff)], Action::allow());
+
+    filter.rule_if(libc::SYS_socketpair, &[int_is(0, libc::AF_UNIX as i64)], Action::allow());
+    if network {
+        _allow_network(&filter);
+    } else {
+        filter.rule(_SOCKET_CALLS, Action::errno(libc::EACCES));
+    }
+
+    // Programs try these and then do something else.
+    filter.rule(
+        &[libc::SYS_splice, libc::SYS_tee, libc::SYS_vmsplice],
+        Action::errno(libc::EINVAL)
+    );
+    filter.rule(
+        &[libc::SYS_io_uring_setup, libc::SYS_landlock_create_ruleset, libc::SYS_seccomp],
+        Action::errno(libc::ENOSYS)
+    );
+
+    filter.install()
+}
+
+fn _allow_network(filter: &mut Filter) {
+    // Those that are not of these families do not get as far as the runner.
+    for family in [libc::AF_UNIX, libc::AF_INET, libc::AF_INET6] {
+        filter.rule_if(libc::SYS_socket, &[int_is(0, family as i64)], Action::allow());
+    }
+    filter.rule(&[libc::SYS_socket], Action::errno(libc::EAFNOSUPPORT));
+    filter.allow(&[libc::SYS_connect, libc::SYS_bind, libc::SYS_listen]);
+
+    // `sendmsg` has the address where a filter cannot see it. `sendto` with an address is
+    // something that the runner does, but it cannot connect a TCP socket this way.
+    filter.rule_if(
+        libc::SYS_sendto,
+        &[int_has(3, _MSG_FASTOPEN, _MSG_FASTOPEN)],
+        Action::errno(libc::EOPNOTSUPP)
+    );
+    filter.allow(&[libc::SYS_sendto]);
+
+    // Socket options, without those that change where packets go, or what looks at them
+    let options = [
+        (libc::SOL_SOCKET, &[
+            libc::SO_REUSEADDR, libc::SO_REUSEPORT, libc::SO_KEEPALIVE, libc::SO_BROADCAST,
+            libc::SO_SNDBUF, libc::SO_RCVBUF, libc::SO_LINGER, libc::SO_OOBINLINE, libc::SO_RCVLOWAT,
+            libc::SO_RCVTIMEO, libc::SO_SNDTIMEO, libc::SO_PASSCRED
+        ] as &[libc::c_int]),
+        (libc::IPPROTO_TCP, &[
+            libc::TCP_NODELAY, libc::TCP_CORK, libc::TCP_KEEPIDLE, libc::TCP_KEEPINTVL,
+            libc::TCP_KEEPCNT, libc::TCP_LINGER2, libc::TCP_DEFER_ACCEPT, libc::TCP_QUICKACK,
+            libc::TCP_USER_TIMEOUT
+        ] as &[libc::c_int]),
+        (libc::IPPROTO_IP, &[libc::IP_TTL, libc::IP_TOS] as &[libc::c_int]),
+        (libc::IPPROTO_IPV6, &[libc::IPV6_V6ONLY, libc::IPV6_UNICAST_HOPS] as &[libc::c_int])
+    ];
+    for (level, names) in options {
+        for name in names {
+            filter.rule_if(
+                libc::SYS_setsockopt,
+                &[int_is(1, level as i64), int_is(2, name as i64)],
+                Action::allow()
+            );
+        }
+    }
+    filter.rule(&[libc::SYS_setsockopt], Action::errno(libc::ENOPROTOOPT));
+}

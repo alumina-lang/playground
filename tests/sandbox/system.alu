@@ -1,0 +1,138 @@
+//! What a program can do to the machine that it runs on.
+//!
+//! Each line that is printed is a check; none may start with FAIL.
+
+use std::fmt::format;
+use std::fs::{File, Path, OpenOptions, exists, create_directory, read_directory};
+use std::io::Error;
+use std::process::{Command, Stdio};
+use std::string::contains;
+
+fn check(name: &[u8], ok: bool) {
+    println!("{} {}", if ok { "ok  " } else { "FAIL" }, name);
+}
+
+fn errno() -> i32 {
+    Error::from_errno().as_errno().unwrap()
+}
+
+fn can_read(path: &[u8]) -> bool {
+    let file = File::open(Path::new(path));
+    if file.is_err() { return false; }
+    let file = file.unwrap();
+    defer file.close();
+    let byte: [u8; 1];
+    // (Some files in /proc can be opened, but not read.)
+    libc::read(file.as_fd().value, &byte[0] as &mut void, 1) >= 0 || errno() == libc::EISDIR
+}
+
+fn can_write(path: &[u8]) -> bool {
+    let file = File::open_with(Path::new(path), OpenOptions::new().write(true).create(true));
+    if file.is_err() { return false; }
+    file.unwrap().close().unwrap();
+    true
+}
+
+fn shell(command: &[u8]) -> std::process::Output {
+    Command::new(Path::new("/bin/sh")).args(&["-c", command]).output().unwrap()
+}
+
+fn test_files() {
+    for path in ["/etc/passwd", "/etc/hosts", "/proc/cpuinfo", "/proc/self/status", "/usr/bin/uname"] {
+        check(format!("{} can be read", path).unwrap()[..], can_read(path));
+    }
+    for path in [
+        "/etc/shadow", "/etc/resolv.conf", "/etc/hostname-", "/proc/1/environ", "/proc/1/maps", "/proc/1/mem",
+        "/proc/1/cmdline", "/proc/1/status", "/proc/net/tcp", "/proc/self/net/tcp", "/proc/self/mountinfo",
+        "/proc/mounts", "/proc/self/cgroup", "/proc/kallsyms", "/proc/config.gz", "/proc/sys/kernel/core_pattern",
+        "/sys/fs/cgroup/memory.max", "/sys/kernel", "/var/run/secrets/kubernetes.io/serviceaccount/token",
+        "/dev/kmsg", "/dev/mem", "/dev/ptmx", "/root", "/", "/run", "/var"
+    ] {
+        check(format!("{} cannot be read", path).unwrap()[..], !can_read(path));
+    }
+    for path in ["/etc/passwd", "/usr/x", "/dev/shm/x", "/x", "/var/tmp/x", "/run/x", "/proc/sys/kernel/core_pattern",
+                 "/proc/self/oom_score_adj", "/usr/local/bin/playground", "/usr/local/bin/aluminac"] {
+        check(format!("{} cannot be written", path).unwrap()[..], !can_write(path));
+    }
+    check("/tmp can be written", can_write("/tmp/x"));
+    check("/work can be written", can_write("/work/x"));
+    check("/tmp/link leads nowhere", libc::symlink("/etc/shadow\0".as_ptr(), "/tmp/link\0".as_ptr()) == 0 && !can_read("/tmp/link"));
+    check("no hard links to other files", libc::link("/usr/bin/uname\0".as_ptr(), "/tmp/uname\0".as_ptr()) != 0);
+    check("no devices", libc::mknod("/tmp/null\0".as_ptr(), libc::S_IFCHR | 0o666, 0x103) != 0);
+}
+
+fn test_processes() {
+    check("a program can be run", shell("uname -s; exit 3").status.code() == Option::some(3));
+    check("whoami", shell("whoami").stdout[..] as &[u8] == "alumina\n");
+    check("no signal for the runner", libc::kill(1, 0) != 0);
+    check("no SIGTERM for the runner", libc::kill(1, libc::SIGTERM) != 0);
+    check("no signal for a thread of the runner", libc::syscall(libc::SYS_tgkill, 1, 1, libc::SIGTERM) != 0);
+    check("no ptrace", libc::ptrace(libc::PTRACE_ATTACH, 1, 0, 0) != 0);
+    let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    check("no limits for the runner", libc::syscall(libc::SYS_prlimit64, 1, libc::RLIMIT_NOFILE, &limit, null as &void) != 0);
+    let cpus = 1u64;
+    check("no affinity for the runner", libc::syscall(libc::SYS_sched_setaffinity, 1, 8, &cpus) != 0);
+    check("no priority for the runner", libc::setpriority(libc::PRIO_PROCESS, 1, 19) != 0);
+    check("no priority for all of the user", libc::setpriority(libc::PRIO_USER, 0, 19) != 0);
+    check("no more than the limit of files", libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_cur: 4096, rlim_max: 4096 }) != 0);
+    let buf: [u8; 8];
+    let local = libc::iovec { iov_base: &buf[0] as &mut void, iov_len: 8 };
+    let remote = libc::iovec { iov_base: 0x400000usize as &mut void, iov_len: 8 };
+    check("no reading of other memory", libc::process_vm_readv(1, &local, 1, &remote, 1, 0) != 8);
+}
+
+macro check_denied($name, $call, $args...) {
+    check($name, libc::syscall($call, $args$...) == -1);
+}
+
+fn test_system_calls() {
+    check_denied!("unshare(user)", libc::SYS_unshare, libc::CLONE_NEWUSER);
+    check_denied!("unshare(net)", libc::SYS_unshare, libc::CLONE_NEWNET);
+    check_denied!("clone(user)", libc::SYS_clone, libc::CLONE_NEWUSER | libc::SIGCHLD, 0, 0, 0, 0);
+    check_denied!("clone3", libc::SYS_clone3, 0, 0);
+    check_denied!("setns", libc::SYS_setns, 0, 0);
+    check_denied!("mount", libc::SYS_mount, 0, 0, 0, 0, 0);
+    check_denied!("bpf", libc::SYS_bpf, 0, 0, 0);
+    check_denied!("io_uring_setup", libc::SYS_io_uring_setup, 8, 0);
+    check_denied!("userfaultfd", libc::SYS_userfaultfd, 0);
+    check_denied!("perf_event_open", libc::SYS_perf_event_open, 0, 0, 0, 0, 0);
+    check_denied!("add_key", libc::SYS_add_key, 0, 0, 0, 0, 0);
+    check_denied!("keyctl", libc::SYS_keyctl, 0, 0, 0, 0, 0);
+    check_denied!("shmget (would outlast the program)", libc::SYS_shmget, 1234, 4096, 0o1600);
+    check_denied!("msgget (would outlast the program)", libc::SYS_msgget, 1234, 0o1600);
+    check_denied!("semget (would outlast the program)", libc::SYS_semget, 1234, 1, 0o1600);
+    check_denied!("mq_open (would outlast the program)", libc::SYS_mq_open, "x\0".as_ptr(), 0o102, 0o600, 0);
+    check_denied!("pidfd_open", libc::SYS_pidfd_open, 1, 0);
+    check_denied!("seccomp", libc::SYS_seccomp, 0, 0, 0);
+    check_denied!("chroot", libc::SYS_chroot, "/tmp\0".as_ptr());
+    check_denied!("personality", libc::SYS_personality, 0x0040000);
+    check_denied!("syslog", libc::SYS_syslog, 10, 0, 0);
+    check("typing into the terminal", libc::ioctl(0, libc::TIOCSTI, "x".as_ptr()) == -1);
+    check("huge pages stay off", libc::prctl(libc::PR_SET_THP_DISABLE, 0, 0, 0, 0) == -1);
+}
+
+fn test_environment() {
+    for (name, _) in std::process::env() {
+        check(format!("${} is one of ours", name).unwrap()[..],
+            ["PATH", "HOME", "PWD", "TMPDIR", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "COLORTERM"][..]
+                .iter().any(|=name, n: &[u8]| -> bool { n == name }));
+    }
+    let open = 0;
+    for fd in 3..1024 {
+        if libc::fcntl(fd, libc::F_GETFD) != -1 { open += 1; }
+    }
+    check("no files are open", open == 0);
+    let entries = 0;
+    for _ in read_directory(Path::new("/tmp")).unwrap() { entries += 1; }
+    check("/tmp is empty", entries == 0);
+}
+
+fn main() {
+    test_environment();
+    test_files();
+    test_processes();
+    test_system_calls();
+    // Something for the next one to find
+    shell("(sleep 1000; echo) >/dev/null 2>&1 & mkdir -p /tmp/a/b/c && echo secret > /tmp/a/b/c/d && chmod 000 /tmp/a/b/c /tmp/a/b /tmp/a");
+    println!("done");
+}

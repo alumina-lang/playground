@@ -1,0 +1,451 @@
+//! Compiles and runs programs that anybody could have written
+//!
+//! A runner is the first and only process of a container, and does one thing at a time. That is what
+//! makes it simple to leave nothing behind for the next program: all other processes can be killed,
+//! and all files removed. To run more programs at the same time, there have to be more runners.
+//!
+//! Programs are run in the sandbox that is described in [policy], and so is the compiler.
+
+use std::io::{Error, Result};
+use std::collections::Vector;
+use std::string::{StringBuf, contains};
+use std::time::Instant;
+use std::fmt::format;
+use json::JsonValue;
+use json::builder::object;
+use wire::{Channel, Kind};
+use runner::policy::{WORK_DIR, TEMP_DIR};
+use runner::processes::Usage;
+use runner::spawn::{Streams, ProcessLimits, Options};
+use runner::supervisor::{Supervisor, Limits, Outcome, Reason};
+
+const MIB: u64 = 1 << 20;
+
+/// The longest compiler output, assembly etc. that is sent, in bytes
+const MAX_ARTIFACT: usize = 3 << 20;
+
+struct Runner {
+    port: u16,
+    /// Listens for connections
+    socket: libc::c_int,
+    /// Receives signals
+    signals: libc::c_int,
+    /// Whether the runner is to end
+    stopping: bool,
+
+    compiler: &[u8],
+    sysroot: &[u8],
+    /// Arguments for the linker, for things that programs need sometimes
+    link_args: &[u8],
+    /// The version of Landlock, or 0 to do without
+    landlock: i32,
+    compile_limits: Limits,
+    run_limits: Limits,
+}
+
+/// The entry point of `playground runner`
+fn serve() {
+    if libc::getpid() != 1 {
+        eprintln!("The runner kills all other processes that it can see after each run, so it only");
+        eprintln!("works as the first process of a container. See compose.yaml.");
+        std::process::exit(1);
+    }
+
+    let runner = Runner::new().unwrap();
+    println!("runner: listening on port {}, Landlock version {}", runner.port, runner.landlock);
+    runner.clean_up();
+    while !runner.stopping {
+        runner.serve_one();
+    }
+    println!("runner: stopped");
+}
+
+impl Runner {
+    fn new() -> Result<Runner> {
+        // Programs cannot look at this process, whatever else may fail to stop them.
+        sandbox::check(libc::prctl(libc::PR_SET_DUMPABLE, 0u64, 0u64, 0u64, 0u64))?;
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+
+        let landlock = sandbox::landlock::version().unwrap_or(0i32);
+        if landlock < 1 && !config::flag("PLAYGROUND_WITHOUT_LANDLOCK") {
+            eprintln!("runner: This kernel does not have Landlock (Linux 5.13 or later, and `landlock` in");
+            eprintln!("runner: /sys/kernel/security/lsm), which keeps programs away from other files.");
+            eprintln!("runner: Set PLAYGROUND_WITHOUT_LANDLOCK=1 to go without.");
+            std::process::exit(1);
+        }
+
+        let port = config::number("PLAYGROUND_RUNNER_PORT", 7000u16);
+        let memory = config::number("PLAYGROUND_RUN_MEMORY_MB", 512u64) * MIB;
+
+        Result::ok(Runner {
+            port: port,
+            socket: _listen(port)?,
+            signals: _receive_signals()?,
+            stopping: false,
+            compiler: config::string("PLAYGROUND_ALUMINAC", "/usr/local/bin/aluminac"),
+            sysroot: config::string("ALUMINA_SYSROOT", "/usr/local/share/alumina"),
+            link_args: config::string("PLAYGROUND_LINK_ARGS", ""),
+            landlock: landlock,
+            compile_limits: Limits {
+                seconds: 20.0,
+                max_seconds: 20.0,
+                cpu_seconds: 15.0,
+                memory: config::number("PLAYGROUND_COMPILE_MEMORY_MB", 768u64) * MIB,
+                tasks: 32,
+                output: 1 << 20,
+            },
+            run_limits: Limits {
+                seconds: config::number("PLAYGROUND_RUN_SECONDS", 30u32) as f64,
+                max_seconds: config::number("PLAYGROUND_RUN_MAX_SECONDS", 180u32) as f64,
+                cpu_seconds: config::number("PLAYGROUND_RUN_CPU_SECONDS", 10u32) as f64,
+                memory: memory,
+                tasks: config::number("PLAYGROUND_RUN_TASKS", 64u64),
+                output: config::number("PLAYGROUND_RUN_OUTPUT_KB", 1024u64) * 1024,
+            },
+        })
+    }
+
+    /// Wait for a connection, and do what it asks for.
+    fn serve_one(self: &mut Runner) {
+        let polls = [
+            libc::pollfd { fd: self.socket, events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: self.signals, events: libc::POLLIN, revents: 0 },
+        ];
+        libc::poll(&polls[0], 2, -1);
+        if polls[1].revents != 0 {
+            self.read_signals();
+            return;
+        }
+
+        let fd = libc::accept4(self.socket, null, null, libc::SOCK_CLOEXEC);
+        if fd < 0 {
+            return;
+        }
+        let one: libc::c_int = 1;
+        libc::setsockopt(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY, &one as &void, 4);
+        let client = Channel::new(fd);
+        defer client.free();
+        client.send(Kind::Json, "{\"type\":\"ready\"}");
+
+        // The other side has the request ready.
+        let started = Instant::now();
+        while !client.closed && !self.stopping && started.elapsed().total_secs() < 5.0 {
+            let polls = [
+                libc::pollfd { fd: client.fd, events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: self.socket, events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: self.signals, events: libc::POLLIN, revents: 0 },
+            ];
+            libc::poll(&polls[0], 3, 500);
+            if polls[1].revents != 0 { self.refuse(); }
+            if polls[2].revents != 0 { self.read_signals(); }
+            if polls[0].revents != 0 {
+                client.receive();
+                let message = client.next();
+                if message.is_some() {
+                    self._handle_job(&client, message.unwrap().payload);
+                    self.clean_up();
+                    return;
+                }
+            }
+        }
+    }
+
+    fn _handle_job(self: &mut Runner, client: &mut Channel, text: &[u8]) {
+        let request = JsonValue::parse(text);
+        if request.is_err() || request.unwrap().as_object().is_none() {
+            _send_error(client, "invalid request");
+            return;
+        }
+        let request = request.unwrap();
+        defer request.free();
+
+        let result = self._run_job(client, &request);
+        if result.is_err() {
+            eprintln!("runner: {}", result.unwrap_err());
+            _send_error(client, "The runner has a problem. This is not your fault.");
+        }
+        client.drain(2000);
+    }
+
+    fn _run_job(self: &mut Runner, client: &mut Channel, request: &JsonValue) -> Result<()> {
+        use std::fs::{File, Path};
+
+        let action = string_field(request, "action", "run");
+        let is_test = action == "test";
+        let artifact: &[u8] = switch action {
+            "asm" => "/work/main.s",
+            "llvm-ir" => "/work/main.ll",
+            _ => ""
+        };
+        let runs = action == "run" || is_test;
+
+        let source = string_field(request, "source", "");
+        File::write_string(Path::new("/work/main.alu"), source)?;
+
+        // -- The compiler --
+        let args: Vector<&[u8]> = Vector::from_slice(&[
+            self.compiler, "--sysroot", self.sysroot, "--diagnostics", "json",
+            "--cfg", "threading"
+        ]);
+        defer args.free();
+        // (With this, the C compiler has something to do too, which takes as long as all the rest.)
+        if source.contains("yield") {
+            args.extend_from_slice(&["--cfg", "coroutines"]);
+        }
+        args.push(switch string_field(request, "opt", "0") {
+            "1" => "-O1",
+            "2" => "-O2",
+            "3" => "-O3",
+            "s" => "-Os",
+            _ => "-O0"
+        });
+        if runner::bool_field(request, "debug", true) {
+            args.push("--debug");
+        }
+        switch action {
+            "check" => args.push("--check"),
+            "asm" => args.push("-S"),
+            "llvm-ir" => args.push("--emit-llvm"),
+            "test" => args.push("--test"),
+            _ => {}
+        }
+        if runs && self.link_args.len() > 0 {
+            args.extend_from_slice(&["--link-args", self.link_args]);
+        }
+        if action != "check" {
+            args.extend_from_slice(&["-o", if runs { "/work/main" } else { artifact }]);
+        }
+        args.push("main=main.alu");
+
+        let input = StringBuf::new();
+        defer input.free();
+
+        _send_stage(client, "compile");
+        let messages = StringBuf::new();
+        defer messages.free();
+        let outcome = self._run_process(
+            client, args[..], self.compile_limits,
+            Options {
+                streams: Streams::Pipe,
+                network: false,
+                limits: ProcessLimits { address_space: 8192 * MIB, cpu_seconds: 15, file_size: 64 * MIB },
+                landlock: self.landlock,
+                sysroot: self.sysroot,
+                rows: 0,
+                cols: 0,
+            },
+            &input,
+            Option::some(&messages)
+        )?;
+        let succeeded = outcome.status.success() && outcome.reason == Reason::None;
+        _send_outcome(client, "compiled", &outcome, messages[..]);
+        if outcome.reason == Reason::Stopped || !succeeded || self.stopping {
+            return Result::ok(());
+        }
+
+        if artifact.len() > 0 {
+            let text = files::read(artifact, MAX_ARTIFACT)?;
+            defer text.free();
+            _send(client, object!(
+                ("type", "artifact"),
+                ("kind", action),
+                ("truncated", text.len() == MAX_ARTIFACT),
+                ("text", text[..] as &[u8]),
+            ));
+        }
+        if !runs {
+            return Result::ok(());
+        }
+
+        // -- The program --
+        let args: Vector<&[u8]> = Vector::from_slice(&["/work/main"]);
+        defer args.free();
+        let given = _field(request, "args");
+        if given.is_some() && given.unwrap().as_array().is_some() {
+            for arg in given.unwrap().as_array().unwrap() {
+                if arg.as_string().is_some() && args.len() < 64 {
+                    args.push(arg.as_string().unwrap()[..]);
+                }
+            }
+        }
+
+        _send_stage(client, "run");
+        let outcome = self._run_process(
+            client, args[..], self.run_limits,
+            Options {
+                streams: Streams::Terminal,
+                network: true,
+                limits: ProcessLimits {
+                    address_space: 4096 * MIB,
+                    cpu_seconds: self.run_limits.cpu_seconds as u64 + 1,
+                    file_size: 64 * MIB
+                },
+                landlock: self.landlock,
+                sysroot: self.sysroot,
+                rows: number_field(request, "rows", 24, 1, 500) as u16,
+                cols: number_field(request, "cols", 80, 1, 500) as u16,
+            },
+            &input,
+            Option::none()
+        )?;
+        _send_outcome(client, "exited", &outcome, "");
+        Result::ok(())
+    }
+
+    fn _run_process(
+        self: &mut Runner,
+        client: &mut Channel,
+        args: &[&[u8]],
+        limits: Limits,
+        options: Options,
+        input: &mut StringBuf,
+        collected: Option<&mut StringBuf>
+    ) -> Result<Outcome> {
+        let before = Usage::now();
+        let child = spawn::spawn(args, &options)?;
+        defer child.close();
+
+        let supervisor = Supervisor::new(self, client, &child, before, limits, input, collected);
+        defer supervisor.free();
+        Result::ok(supervisor.run())
+    }
+
+    /// Leave nothing for the next program.
+    fn clean_up(self: &mut Runner) {
+        processes::kill_all(0);
+        for dir in [WORK_DIR, TEMP_DIR] {
+            let result = files::clear(dir);
+            if result.is_err() {
+                // The next one is better off with a new container.
+                eprintln!("runner: {} could not be cleared: {}", dir, result.unwrap_err());
+                std::process::exit(1);
+            }
+        }
+    }
+
+    /// Turn a connection down, as there is one already. The other side will ask another runner.
+    fn refuse(self: &mut Runner) {
+        let fd = libc::accept4(self.socket, null, null, libc::SOCK_CLOEXEC);
+        if fd >= 0 {
+            let channel = Channel::new(fd);
+            channel.send(Kind::Json, "{\"type\":\"busy\"}");
+            channel.free();
+        }
+    }
+
+    /// See which signals there are.
+    fn read_signals(self: &mut Runner) {
+        loop {
+            let info: libc::signalfd_siginfo;
+            let len = std::mem::size_of::<libc::signalfd_siginfo>();
+            if libc::read(self.signals, &info as &mut void, len) != len as isize {
+                break;
+            }
+            // (One that is from outside of the container, where process IDs mean nothing here)
+            if info.ssi_signo == libc::SIGTERM as u32 && info.ssi_pid == 0 {
+                self.stopping = true;
+            }
+        }
+    }
+}
+
+fn _listen(port: u16) -> Result<libc::c_int> {
+    // (Also accepts IPv4 connections. Without IPv6, there is only that.)
+    let fd = libc::socket(libc::AF_INET6, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0);
+    let one: libc::c_int = 1;
+    let zero: libc::c_int = 0;
+    if fd >= 0 {
+        libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, &one as &void, 4);
+        libc::setsockopt(fd, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, &zero as &void, 4);
+        let address: libc::sockaddr_in6 = std::mem::zeroed();
+        address.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+        address.sin6_port = libc::htons(port);
+        let len = std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t;
+        if libc::bind(fd, &address as &libc::sockaddr, len) != 0 {
+            libc::close(fd);
+            fd = -1;
+        }
+    }
+    if fd < 0 {
+        fd = sandbox::check(libc::socket(
+            libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0
+        ))?;
+        libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, &one as &void, 4);
+        let address: libc::sockaddr_in = std::mem::zeroed();
+        address.sin_family = libc::AF_INET as libc::sa_family_t;
+        address.sin_port = libc::htons(port);
+        let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        sandbox::check(libc::bind(fd, &address as &libc::sockaddr, len))?;
+    }
+    sandbox::check(libc::listen(fd, 64))?;
+    Result::ok(fd)
+}
+
+fn _receive_signals() -> Result<libc::c_int> {
+    let signals: libc::sigset_t;
+    libc::sigemptyset(&signals);
+    libc::sigaddset(&signals, libc::SIGCHLD);
+    libc::sigaddset(&signals, libc::SIGTERM);
+    libc::sigaddset(&signals, libc::SIGINT);
+    sandbox::check(libc::sigprocmask(libc::SIG_BLOCK, &signals, null))?;
+    sandbox::check(libc::signalfd(-1, &signals, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK))
+}
+
+fn _send(client: &mut Channel, message: JsonValue) {
+    let text = format!("{}", message).unwrap();
+    client.send(Kind::Json, text[..]);
+    text.free();
+    message.free();
+}
+
+fn _send_error(client: &mut Channel, message: &[u8]) {
+    _send(client, object!(("type", "error"), ("message", message)));
+}
+
+fn _send_stage(client: &mut Channel, stage: &[u8]) {
+    _send(client, object!(("type", "stage"), ("stage", stage)));
+}
+
+fn _send_outcome(client: &mut Channel, kind: &[u8], outcome: &Outcome, output: &[u8]) {
+    let signal = outcome.status.signal();
+    _send(client, object!(
+        ("type", kind),
+        ("code", outcome.status.code()),
+        ("signal", signal),
+        ("reason", if outcome.reason != Reason::None { Option::some(outcome.reason.name()) } else { Option::none() }),
+        ("seconds", outcome.seconds),
+        ("cpu_seconds", outcome.cpu_seconds),
+        ("memory", outcome.peak_memory),
+        ("output", output),
+    ));
+}
+
+/// A string in a JSON object, or something else if there is none.
+fn string_field(object: &JsonValue, name: &[u8], default: &[u8]) -> &[u8] {
+    let value = _field(object, name);
+    if value.is_some() && value.unwrap().as_string().is_some() {
+        value.unwrap().as_string().unwrap()[..]
+    } else {
+        default
+    }
+}
+
+/// A number in a JSON object that is made to fit into a range.
+fn number_field(object: &JsonValue, name: &[u8], default: i32, min: i32, max: i32) -> i32 {
+    let value = _field(object, name);
+    let number = if value.is_some() { value.unwrap().as_number::<i32>().unwrap_or(default) } else { default };
+    std::cmp::max(min, std::cmp::min(max, number))
+}
+
+fn bool_field(object: &JsonValue, name: &[u8], default: bool) -> bool {
+    let value = _field(object, name);
+    if value.is_some() { value.unwrap().as_boolean().unwrap_or(default) } else { default }
+}
+
+fn _field(object: &JsonValue, name: &[u8]) -> Option<&JsonValue> {
+    let map = object.as_object();
+    if map.is_none() {
+        return Option::none();
+    }
+    map.unwrap().get_borrowed_ref(name)
+}

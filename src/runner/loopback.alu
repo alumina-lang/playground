@@ -1,0 +1,564 @@
+//! A network that consists of a single program
+//!
+//! Programs can have servers and clients that talk to each other, but there must be no way out: not
+//! to the Internet, nor to anything else in the cluster. Without a network namespace (which takes
+//! privileges to make), the loopback interface is shared with a network that does have ways out. So
+//! programs do not get to say where a socket goes. They ask, and the runner does it for them if the
+//! answer is "to this machine":
+//!
+//! - `socket` is made here, and the program gets a duplicate of the file descriptor.
+//! - `connect`, `bind`, `listen` and `sendto` with an address are carried out here, on the runner's
+//!   own file descriptor for the same socket, with a copy of the address that was checked.
+//!   Any address becomes loopback, so that nobody else can connect either.
+//! - All else (`accept`, `read`, `poll`, `getsockname` ...) works on a real socket as usual.
+//!
+//! The runner has to let go of its file descriptor as soon as possible. While it has one,
+//! a connection stays open even after the program has closed it.
+
+use std::io::{Error, Result};
+use std::collections::Vector;
+use std::string::{StringBuf, starts_with, find};
+use std::fs::{Path, PathBuf, read_directory};
+use std::fmt::format;
+use sandbox::seccomp::{Listener, Notification, read_memory};
+use runner::policy;
+
+const MAX_SOCKETS: usize = 256;
+const MAX_DATAGRAM: usize = 65536;
+/// How long the runner can wait for a connection to be made, in milliseconds.
+const CONNECT_TIMEOUT: i32 = 100;
+
+/// A socket that the program has not said the last word about
+struct Socket {
+    fd: libc::c_int,
+    inode: u64,
+    family: libc::c_int,
+    kind: libc::c_int,
+}
+
+struct Loopback {
+    /// The port that the runner itself listens on, which is none of the program's business
+    own_port: u16,
+    _sockets: Vector<Socket>,
+}
+
+/// An error code
+type Errno = libc::c_int;
+
+/// An address that is checked. It is large enough for all kinds that there are.
+struct Address {
+    storage: libc::sockaddr_storage,
+    len: libc::socklen_t,
+}
+
+impl Address {
+    fn as_ptr(self: &Address) -> &libc::sockaddr {
+        &self.storage as &libc::sockaddr
+    }
+}
+
+impl Loopback {
+    fn new(own_port: u16) -> Loopback {
+        Loopback { own_port: own_port, _sockets: Vector::new() }
+    }
+
+    /// @ std::mem::Freeable::free
+    fn free(self: &mut Loopback) {
+        for socket in self._sockets {
+            libc::close(socket.fd);
+        }
+        self._sockets.free();
+    }
+
+    /// Whether this is one of the system calls that are handled here.
+    fn handles(call: libc::c_long) -> bool {
+        call == libc::SYS_socket || call == libc::SYS_connect || call == libc::SYS_bind
+            || call == libc::SYS_listen || call == libc::SYS_sendto
+    }
+
+    /// Carry out a system call for the program, or refuse to.
+    fn handle(self: &mut Loopback, listener: &Listener, notification: &Notification) {
+        if notification.call == libc::SYS_socket {
+            let result = self._socket(listener, notification);
+            if result.is_err() {
+                listener.fail(notification, result.unwrap_err());
+            }
+            return;
+        }
+
+        let result = switch notification.call {
+            libc::SYS_connect => self._connect(listener, notification),
+            libc::SYS_bind => self._bind(listener, notification),
+            libc::SYS_listen => self._listen(notification),
+            libc::SYS_sendto => self._send_to(listener, notification),
+            _ => Result::err(libc::ENOSYS)
+        };
+        if result.is_ok() {
+            listener.respond(notification, result.unwrap());
+        } else {
+            listener.fail(notification, result.unwrap_err());
+        }
+    }
+
+    fn _socket(
+        self: &mut Loopback,
+        listener: &Listener,
+        notification: &Notification
+    ) -> std::result::Result<(), Errno> {
+        let family = notification.args[0] as libc::c_int;
+        let flags = notification.args[1] as libc::c_int & (libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK);
+        let kind = notification.args[1] as libc::c_int & ~flags;
+        let proto = notification.args[2] as libc::c_int;
+
+        let known = if family == libc::AF_UNIX {
+            proto == 0
+                && (kind == libc::SOCK_STREAM || kind == libc::SOCK_DGRAM || kind == libc::SOCK_SEQPACKET)
+        } else if family == libc::AF_INET || family == libc::AF_INET6 {
+            (kind == libc::SOCK_STREAM && (proto == 0 || proto == libc::IPPROTO_TCP))
+                || (kind == libc::SOCK_DGRAM && (proto == 0 || proto == libc::IPPROTO_UDP))
+        } else {
+            false
+        };
+        if !known {
+            return Result::err(libc::EPROTONOSUPPORT);
+        }
+
+        if self._sockets.len() >= MAX_SOCKETS {
+            self._prune();
+            if self._sockets.len() >= MAX_SOCKETS {
+                return Result::err(libc::EMFILE);
+            }
+        }
+
+        let fd = libc::socket(family, kind | libc::SOCK_CLOEXEC | (flags & libc::SOCK_NONBLOCK), proto);
+        if fd < 0 {
+            return Result::err(errno());
+        }
+        if family != libc::AF_UNIX && kind == libc::SOCK_STREAM {
+            // What the previous program did must not matter.
+            let one: libc::c_int = 1;
+            libc::setsockopt(
+                fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, &one as &void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t
+            );
+        }
+
+        let stat: libc::stat_t;
+        if libc::fstat(fd, &stat) != 0 {
+            let error = errno();
+            libc::close(fd);
+            return Result::err(error);
+        }
+        let result = listener.respond_with_fd(notification, fd, flags & libc::SOCK_CLOEXEC != 0);
+        if result.is_err() {
+            libc::close(fd);
+            return Result::err(result.unwrap_err().as_errno().unwrap_or(libc::EIO));
+        }
+        self._sockets.push(Socket { fd: fd, inode: stat.st_ino, family: family, kind: kind });
+        Result::ok(())
+    }
+
+    fn _connect(
+        self: &mut Loopback,
+        listener: &Listener,
+        notification: &Notification
+    ) -> std::result::Result<i64, Errno> {
+        let index = self._find(notification, libc::EISCONN)?;
+        let socket = self._sockets[index];
+        let address = self._address(listener, notification, 1, 2, socket, false)?;
+
+        // This must not block. The flag is shared with the program, which waits for the answer.
+        let flags = libc::fcntl(socket.fd, libc::F_GETFL);
+        libc::fcntl(socket.fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        let error = 0i32;
+        if libc::connect(socket.fd, address.as_ptr(), address.len) != 0 {
+            error = errno();
+        }
+        if error == libc::EINPROGRESS && flags & libc::O_NONBLOCK == 0 {
+            let poll = libc::pollfd { fd: socket.fd, events: libc::POLLOUT, revents: 0 };
+            error = if libc::poll(&poll, 1, CONNECT_TIMEOUT) == 1 {
+                socket_error(socket.fd)
+            } else {
+                libc::ETIMEDOUT
+            };
+        }
+        libc::fcntl(socket.fd, libc::F_SETFL, flags);
+
+        if socket.kind != libc::SOCK_DGRAM && (error == 0 || error == libc::EINPROGRESS) {
+            self._forget(index);
+        }
+        if error != 0 { Result::err(error) } else { Result::ok(0i64) }
+    }
+
+    fn _bind(
+        self: &mut Loopback,
+        listener: &Listener,
+        notification: &Notification
+    ) -> std::result::Result<i64, Errno> {
+        let index = self._find(notification, libc::EINVAL)?;
+        let socket = self._sockets[index];
+        let address = self._address(listener, notification, 1, 2, socket, true)?;
+
+        if libc::bind(socket.fd, address.as_ptr(), address.len) == 0 {
+            return Result::ok(0i64);
+        }
+        let error = errno();
+        if error == libc::EADDRINUSE {
+            // It could be a socket that the program has closed, and only the runner still has.
+            let inode = socket.inode;
+            self._prune();
+            index = self._index_of(inode).ok_or(libc::EBADF)?;
+            if libc::bind(self._sockets[index].fd, address.as_ptr(), address.len) == 0 {
+                return Result::ok(0i64);
+            }
+            error = errno();
+        }
+        Result::err(error)
+    }
+
+    fn _listen(self: &mut Loopback, notification: &Notification) -> std::result::Result<i64, Errno> {
+        let index = self._find(notification, libc::EINVAL)?;
+        let socket = self._sockets[index];
+
+        // A socket without an address would get one that is open to everybody.
+        if socket.family != libc::AF_UNIX && local_port(socket.fd) == 0 {
+            let address = any_loopback(socket.family);
+            if libc::bind(socket.fd, address.as_ptr(), address.len) != 0 {
+                return Result::err(errno());
+            }
+        }
+        if libc::listen(socket.fd, notification.args[1] as libc::c_int) != 0 {
+            return Result::err(errno());
+        }
+        self._forget(index);
+        Result::ok(0i64)
+    }
+
+    fn _send_to(
+        self: &mut Loopback,
+        listener: &Listener,
+        notification: &Notification
+    ) -> std::result::Result<i64, Errno> {
+        let index = self._find(notification, libc::EISCONN)?;
+        let socket = self._sockets[index];
+        if socket.kind != libc::SOCK_DGRAM {
+            return Result::err(libc::ENOTCONN);
+        }
+        let len = notification.args[2];
+        if len > MAX_DATAGRAM as u64 {
+            return Result::err(libc::EMSGSIZE);
+        }
+        let address = self._address(listener, notification, 4, 5, socket, false)?;
+
+        let data: Vector<u8> = Vector::with_capacity(len as usize);
+        defer data.free();
+        let buf = data.spare_capacity()[..len as usize];
+        read_memory(notification.pid, notification.args[1], buf).map_err(|_: Error| -> Errno { libc::EFAULT })?;
+        if !listener.is_waiting(notification) {
+            return Result::err(libc::EINTR);
+        }
+
+        let sent = libc::sendto(
+            socket.fd, buf.as_ptr() as &void, buf.len(), libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+            address.as_ptr(), address.len
+        );
+        if sent < 0 { Result::err(errno()) } else { Result::ok(sent as i64) }
+    }
+
+    /// The address that a system call has a pointer to, if it is one that the program may use.
+    fn _address(
+        self: &Loopback,
+        listener: &Listener,
+        notification: &Notification,
+        pointer: usize,
+        len: usize,
+        socket: Socket,
+        bind: bool
+    ) -> std::result::Result<Address, Errno> {
+        let address: Address = std::mem::zeroed();
+        let len = notification.args[len] as u32 as usize;
+        let family_len = std::mem::size_of::<libc::sa_family_t>();
+        if len < family_len || len > std::mem::size_of::<libc::sockaddr_storage>() {
+            return Result::err(libc::EINVAL);
+        }
+        let bytes = std::mem::slice::from_raw(
+            &address.storage as &mut u8,
+            std::mem::size_of::<libc::sockaddr_storage>()
+        );
+        read_memory(notification.pid, notification.args[pointer], bytes[..len])
+            .map_err(|_: Error| -> Errno { libc::EFAULT })?;
+        if !listener.is_waiting(notification) {
+            return Result::err(libc::EINTR);
+        }
+        address.len = len as libc::socklen_t;
+
+        let family = address.storage.ss_family as libc::c_int;
+        let refused = if bind { libc::EADDRNOTAVAIL } else { libc::ENETUNREACH };
+
+        if family == libc::AF_UNSPEC && !bind {
+            // Only the family matters: the socket is not to be connected any more.
+            address.len = std::mem::size_of::<libc::sockaddr>() as libc::socklen_t;
+            return Result::ok(address);
+        }
+        if family != socket.family {
+            return Result::err(libc::EAFNOSUPPORT);
+        }
+
+        if family == libc::AF_UNIX {
+            _check_unix_address(notification.pid, &address, bytes[family_len..len], bind)?;
+            return Result::ok(address);
+        }
+
+        let port: u16;
+        if family == libc::AF_INET {
+            if len < std::mem::size_of::<libc::sockaddr_in>() {
+                return Result::err(libc::EINVAL);
+            }
+            let inet = &address.storage as &mut libc::sockaddr_in;
+            let ip = &inet.sin_addr as &mut [u8; 4];
+            if *ip == [0u8, 0, 0, 0] {
+                *ip = [127u8, 0, 0, 1];
+            }
+            if (*ip)[0] != 127 {
+                return Result::err(refused);
+            }
+            port = libc::ntohs(inet.sin_port);
+        } else {
+            if len < std::mem::size_of::<libc::sockaddr_in6>() {
+                return Result::err(libc::EINVAL);
+            }
+            let inet = &address.storage as &mut libc::sockaddr_in6;
+            let ip = &inet.sin6_addr as &mut [u8; 16];
+            let mapped = [0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
+            let ends_with_zeros = (*ip)[12..16] as &[u8] == &[0u8, 0, 0, 0];
+            let is_mapped = (*ip)[0..12] as &[u8] == &mapped;
+            let is_zero = (*ip)[0..12] as &[u8] == &[0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            if is_zero && ends_with_zeros {
+                (*ip)[15] = 1;
+            } else if is_mapped && ends_with_zeros {
+                (*ip)[12] = 127;
+                (*ip)[15] = 1;
+            }
+            let is_loopback = is_zero && (*ip)[12..16] as &[u8] == &[0u8, 0, 0, 1];
+            if !is_loopback && !(is_mapped && (*ip)[12] == 127) {
+                return Result::err(refused);
+            }
+            inet.sin6_scope_id = 0;
+            port = libc::ntohs(inet.sin6_port);
+        }
+
+        if port == self.own_port {
+            return Result::err(if bind { libc::EADDRINUSE } else { libc::ECONNREFUSED });
+        }
+        Result::ok(address)
+    }
+
+    /// The socket that the file descriptor in the first argument of a system call is about.
+    ///
+    /// Another thread can replace it at any time, but then it is another socket of the program,
+    /// to which the same rules apply.
+    fn _find(
+        self: &Loopback,
+        notification: &Notification,
+        unknown: Errno
+    ) -> std::result::Result<usize, Errno> {
+        let path = format!("/proc/{}/fd/{}", notification.pid, notification.args[0] as libc::c_int).unwrap();
+        defer path.free();
+        let buf: [u8; 64];
+        let target = read_link(path[..], &buf);
+        if target.is_none() {
+            return Result::err(libc::EBADF);
+        }
+        let inode = inode_of_socket(target.unwrap()).ok_or(libc::ENOTSOCK)?;
+        self._index_of(inode).ok_or(unknown)
+    }
+
+    fn _index_of(self: &Loopback, inode: u64) -> Option<usize> {
+        for (i, socket) in self._sockets.iter().enumerate() {
+            if socket.inode == inode {
+                return Option::some(i);
+            }
+        }
+        Option::none()
+    }
+
+    fn _forget(self: &mut Loopback, index: usize) {
+        libc::close(self._sockets[index].fd);
+        self._sockets[index] = self._sockets[self._sockets.len() - 1];
+        self._sockets.pop();
+    }
+
+    /// Forget all sockets that no process of the program has open any more.
+    fn _prune(self: &mut Loopback) {
+        let used: Vector<u64> = Vector::new();
+        defer used.free();
+
+        let processes: Vector<libc::pid_t> = Vector::new();
+        defer processes.free();
+        runner::processes::list(&processes);
+        for pid in processes {
+            sockets_of(pid, &used);
+        }
+
+        let i = 0usize;
+        while i < self._sockets.len() {
+            let inode = self._sockets[i].inode;
+            if used.iter().any(|=inode, used: u64| -> bool { used == inode }) {
+                i += 1;
+            } else {
+                self._forget(i);
+            }
+        }
+    }
+}
+
+/// Check, and make absolute, the path of a UNIX domain socket (or else `bytes` is an abstract name).
+///
+/// As the runner is not restricted by Landlock like the program is, the socket has to be in one of
+/// the program's own directories. The program could swap a directory for a link right after this
+/// check. It would not gain anything: no other sockets are in the container.
+fn _check_unix_address(
+    pid: libc::pid_t,
+    address: &mut Address,
+    bytes: &mut [u8],
+    bind: bool
+) -> std::result::Result<(), Errno> {
+    if bytes.len() == 0 {
+        return if bind { Result::ok(()) } else { Result::err(libc::EINVAL) };
+    }
+    if bytes[0] == 0 {
+        return Result::ok(());
+    }
+    let path = bytes[..bytes.find("\0").unwrap_or(bytes.len())];
+
+    let absolute = StringBuf::new();
+    defer absolute.free();
+    if path[0] != '/' {
+        let link = format!("/proc/{}/cwd", pid).unwrap();
+        defer link.free();
+        let buf: [u8; 256];
+        absolute.extend_from_slice(read_link(link[..], &buf).ok_or(libc::ENOENT)?);
+        absolute.push('/');
+    }
+    absolute.extend_from_slice(path);
+
+    let is_inside = false;
+    for dir in [policy::WORK_DIR, policy::TEMP_DIR] {
+        if absolute[..].starts_with(dir) && absolute.len() > dir.len() && absolute[dir.len()] == '/' {
+            is_inside = true;
+        }
+    }
+    if !is_inside || absolute[..].find("/../").is_some() {
+        return Result::err(libc::EACCES);
+    }
+
+    let parent = PathBuf::from_path(Path::new(absolute[..]).parent().unwrap_or(Path::new("/")));
+    defer parent.free();
+    let canonical = std::fs::canonicalize(parent.as_path()).map_err(|_: Error| -> Errno { libc::ENOENT })?;
+    defer canonical.free();
+    if canonical.as_path() != parent.as_path() {
+        return Result::err(libc::EACCES);
+    }
+
+    let unix = &address.storage as &mut libc::sockaddr_un;
+    if absolute.len() >= unix.sun_path.len() {
+        return Result::err(libc::ENAMETOOLONG);
+    }
+    for i in 0usize..unix.sun_path.len() {
+        unix.sun_path[i] = (if i < absolute.len() { absolute[i] } else { 0u8 }) as libc::c_char;
+    }
+    address.len = (std::mem::size_of::<libc::sa_family_t>() + absolute.len() + 1) as libc::socklen_t;
+    Result::ok(())
+}
+
+fn any_loopback(family: libc::c_int) -> Address {
+    let address: Address = std::mem::zeroed();
+    address.storage.ss_family = family as libc::sa_family_t;
+    if family == libc::AF_INET {
+        let inet = &address.storage as &mut libc::sockaddr_in;
+        *(&inet.sin_addr as &mut [u8; 4]) = [127u8, 0, 0, 1];
+        address.len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    } else {
+        let inet = &address.storage as &mut libc::sockaddr_in6;
+        (*(&inet.sin6_addr as &mut [u8; 16]))[15] = 1;
+        address.len = std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t;
+    }
+    address
+}
+
+fn local_port(fd: libc::c_int) -> u16 {
+    let address: libc::sockaddr_storage = std::mem::zeroed();
+    let len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    if libc::getsockname(fd, &address as &mut libc::sockaddr, &len) != 0 {
+        return 0;
+    }
+    // (In both `sockaddr_in` and `sockaddr_in6`, the port follows the family.)
+    libc::ntohs((&address as &libc::sockaddr_in).sin_port)
+}
+
+fn socket_error(fd: libc::c_int) -> Errno {
+    let error: libc::c_int = 0;
+    let len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    if libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ERROR, &error as &mut void, &len) != 0 {
+        return errno();
+    }
+    error
+}
+
+fn errno() -> Errno {
+    Error::from_errno().as_errno().unwrap_or(libc::EIO)
+}
+
+/// The target of a symbolic link, or as much of it as there is room for.
+fn read_link(path: &[u8], buf: &mut [u8]) -> Option<&[u8]> {
+    let c_path = std::ffi::CString::from_slice(path);
+    defer c_path.free();
+    let len = libc::readlink(c_path.ptr, buf.as_ptr() as &mut libc::c_char, buf.len());
+    if len < 0 { Option::none() } else { Option::some(buf[..len as usize] as &[u8]) }
+}
+
+/// 1234 for `socket:[1234]`
+fn inode_of_socket(target: &[u8]) -> Option<u64> {
+    if !target.starts_with("socket:[") || target.len() < 10 {
+        return Option::none();
+    }
+    u64::parse(target[8..target.len() - 1])
+}
+
+/// Add the inodes of all sockets that a process has open.
+fn sockets_of(pid: libc::pid_t, inodes: &mut Vector<u64>) {
+    let dir = format!("/proc/{}/fd", pid).unwrap();
+    defer dir.free();
+
+    let entries = read_directory(Path::new(dir[..]));
+    if entries.is_err() {
+        return;
+    }
+    let entries = entries.unwrap();
+    defer entries.close();
+    for entry in entries {
+        if entry.is_err() {
+            break;
+        }
+        let path = format!("/proc/{}/fd/{}", pid, entry.unwrap().name()).unwrap();
+        let buf: [u8; 64];
+        let target = read_link(path[..], &buf);
+        path.free();
+        if target.is_some() {
+            let inode = inode_of_socket(target.unwrap());
+            if inode.is_some() {
+                inodes.push(inode.unwrap());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_inode_of_socket() {
+        assert_eq!(inode_of_socket("socket:[1234]"), Option::some(1234u64));
+        assert!(inode_of_socket("/dev/null").is_none());
+        assert!(inode_of_socket("socket:[]").is_none());
+    }
+}

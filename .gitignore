@@ -1,0 +1,7 @@
+/.toolchain/
+/alumina/
+/build/
+node_modules/
+/web/dist/
+*.local
+.DS_Store

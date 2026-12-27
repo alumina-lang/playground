@@ -1,0 +1,106 @@
+#![cfg(target_os = "linux")]
+#![docs(no_index)]
+
+//! Building blocks for running code that is not trusted on Linux, without privileges
+//!
+//! Nothing here needs root, user namespaces or a particular container runtime. Everything is
+//! something that a process can only give up, for itself and all that it will ever start:
+//!
+//! - [landlock] limits which files can be reached and what can be done with them,
+//! - [seccomp] limits which system calls can be made at all,
+//! - [seccomp::Listener] lets another process carry out some of these calls instead,
+//! - [limit] and [no_new_privileges] are the classic ones.
+//!
+//! They are meant to be used between `fork` and `exec`:
+//!
+//! ```rust,ignore
+//! sandbox::no_new_privileges()?;
+//! sandbox::limit(Resource::OpenFiles, 64)?;
+//!
+//! let rules = landlock::Ruleset::new(landlock::version()?)?;
+//! defer rules.close();
+//! rules.allow_path("/usr", landlock::READ | landlock::EXECUTE)?;
+//! rules.restrict_self()?;
+//!
+//! let filter = seccomp::Filter::new(seccomp::Action::errno(libc::EPERM));
+//! defer filter.free();
+//! filter.allow(&[libc::SYS_read, libc::SYS_write, libc::SYS_exit_group]);
+//! filter.install()?;
+//! ```
+
+use std::io::{Error, Result};
+
+/// What a process can use, see [limit]
+enum Resource {
+    /// Size of the address space, in bytes
+    AddressSpace = libc::RLIMIT_AS as i32,
+    /// Size of a core dump, in bytes
+    CoreDump = libc::RLIMIT_CORE as i32,
+    /// Processor time, in seconds
+    CpuTime = libc::RLIMIT_CPU as i32,
+    /// Size of any file that is written, in bytes
+    FileSize = libc::RLIMIT_FSIZE as i32,
+    /// Memory that cannot be paged out, in bytes
+    LockedMemory = libc::RLIMIT_MEMLOCK as i32,
+    /// POSIX message queues, in bytes
+    MessageQueues = libc::RLIMIT_MSGQUEUE as i32,
+    /// The highest file descriptor, plus one
+    OpenFiles = libc::RLIMIT_NOFILE as i32,
+    /// Processes and threads of the same *user*, wherever they are
+    Tasks = libc::RLIMIT_NPROC as i32,
+    /// Signals waiting to be delivered
+    PendingSignals = libc::RLIMIT_SIGPENDING as i32,
+    /// Size of the stack of the main thread, in bytes
+    Stack = libc::RLIMIT_STACK as i32,
+}
+
+/// Limit what this process and each of its descendants can use, for good.
+fn limit(resource: Resource, value: u64) -> Result<()> {
+    let limit = libc::rlimit { rlim_cur: value, rlim_max: value };
+    check(libc::setrlimit(resource as libc::__rlimit_resource_t, &limit))?;
+    Result::ok(())
+}
+
+/// Give up on ever gaining privileges, such as by running a set-user-ID program.
+///
+/// Both [landlock] and [seccomp] need this first (unless the process is privileged).
+fn no_new_privileges() -> Result<()> {
+    check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1u64, 0u64, 0u64, 0u64))?;
+    Result::ok(())
+}
+
+/// `ret`, or the error in `errno` if it is negative.
+fn check<T: std::builtins::Signed>(ret: T) -> Result<T> {
+    if ret < 0 {
+        Result::err(Error::from_errno())
+    } else {
+        Result::ok(ret)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Run a function in a child process, and return its exit code.
+    fn in_child(f: fn() -> i32) -> i32 {
+        let pid = libc::fork();
+        assert!(pid >= 0);
+        if pid == 0 {
+            libc::_exit(f());
+        }
+        let status: libc::c_int;
+        assert_eq!(libc::waitpid(pid, &status, 0), pid);
+        std::process::ExitStatus::from_wait_status(status).code().unwrap_or(-1)
+    }
+
+    #[test]
+    fn test_limit() {
+        assert_eq!(in_child(|| -> i32 {
+            limit(Resource::OpenFiles, 10).unwrap();
+            // (There may be fewer than 10 open, but not after this many.)
+            for _ in 0..10 {
+                libc::dup(0);
+            }
+            if libc::dup(0) == -1 { 7 } else { 1 }
+        }), 7);
+    }
+}

@@ -1,0 +1,220 @@
+//! Starting a process in the sandbox
+
+use std::io::{Error, Result};
+use std::collections::Vector;
+use std::ffi::CString;
+use sandbox::Resource;
+use sandbox::seccomp::{Listener, receive_fd, send_fd};
+use runner::policy;
+
+/// Limits of a single process. Those of all processes together are up to the [runner::supervisor].
+struct ProcessLimits {
+    address_space: u64,
+    cpu_seconds: u64,
+    file_size: u64,
+}
+
+/// Where the standard streams of a process go
+enum Streams {
+    /// A terminal, which it also gets input from
+    Terminal,
+    /// A pipe, without input
+    Pipe,
+}
+
+struct Child {
+    pid: libc::pid_t,
+    /// Our side of the terminal or the pipe, which does not block
+    stream: libc::c_int,
+    /// Receives the system calls that the runner has to carry out
+    listener: Option<Listener>,
+}
+
+impl Child {
+    /// @ std::io::Closeable::close
+    fn close(self: &mut Child) {
+        libc::close(self.stream);
+        if self.listener.is_some() {
+            self.listener._inner.close();
+        }
+    }
+}
+
+struct Options {
+    streams: Streams,
+    /// Whether it can have sockets (see [runner::loopback])
+    network: bool,
+    limits: ProcessLimits,
+    landlock: i32,
+    sysroot: &[u8],
+    rows: u16,
+    cols: u16,
+}
+
+static ENVIRONMENT: &[&[u8]] = &[
+    "PATH=/usr/local/bin:/usr/bin:/bin\0",
+    "HOME=/work\0",
+    "PWD=/work\0",
+    "TMPDIR=/tmp\0",
+    "USER=alumina\0",
+    "LOGNAME=alumina\0",
+    "SHELL=/bin/sh\0",
+    "LANG=C.UTF-8\0",
+    "TERM=xterm-256color\0",
+    "COLORTERM=truecolor\0"
+];
+
+/// Start a program in the sandbox, in [policy::WORK_DIR].
+fn spawn(args: &[&[u8]], options: &Options) -> Result<Child> {
+    let (ours, theirs) = _open_streams(options)?;
+    defer libc::close(theirs);
+
+    let sockets: [libc::c_int; 2];
+    sandbox::check(libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0, &sockets[0]))?;
+    defer libc::close(sockets[0]);
+
+    let c_args: Vector<&mut libc::c_char> = Vector::new();
+    defer c_args.free();
+    for arg in args {
+        c_args.push(CString::from_slice(arg).ptr as &mut libc::c_char);
+    }
+    defer { for arg in c_args { if arg != null { CString::from_raw(arg).free(); } } };
+    c_args.push(null);
+
+    let pid = libc::fork();
+    if pid < 0 {
+        let error = Error::from_errno();
+        libc::close(ours);
+        libc::close(sockets[1]);
+        return Result::err(error);
+    }
+    if pid == 0 {
+        // Whatever happens, this process must not go on as a second runner.
+        let _ = std::panicking::catch_panic(|&c_args, =theirs, &sockets, =options| {
+            _run_child(&c_args[0], theirs, sockets[1], options);
+        });
+        libc::_exit(127);
+    }
+    libc::close(sockets[1]);
+
+    let child = Child { pid: pid, stream: ours, listener: Option::none() };
+    if options.network {
+        let fd = receive_fd(sockets[0]);
+        if fd.is_err() {
+            child.close();
+            return Result::err(Error::custom("the sandbox could not be set up"));
+        }
+        child.listener = Option::some(Listener { fd: fd.unwrap() });
+    }
+
+    // The child only sends something more if it has not become the program.
+    let errno: libc::c_int = 0;
+    if libc::read(sockets[0], &errno as &mut void, 4) != 0 {
+        child.close();
+        return Result::err(if errno != 0 {
+            Error::from_errno_custom(errno)
+        } else {
+            Error::custom("the sandbox could not be set up")
+        });
+    }
+    Result::ok(child)
+}
+
+fn _open_streams(options: &Options) -> Result<(libc::c_int, libc::c_int)> {
+    let ours: libc::c_int;
+    let theirs: libc::c_int;
+
+    if options.streams == Streams::Pipe {
+        let fds: [libc::c_int; 2];
+        sandbox::check(libc::pipe2(&fds[0], libc::O_CLOEXEC))?;
+        ours = fds[0];
+        theirs = fds[1];
+    } else {
+        let size = libc::winsize { ws_row: options.rows, ws_col: options.cols, ws_xpixel: 0, ws_ypixel: 0 };
+        sandbox::check(libc::openpty(&ours, &theirs, null, null, &size))?;
+        libc::fcntl(ours, libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(theirs, libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+    libc::fcntl(ours, libc::F_SETFL, libc::fcntl(ours, libc::F_GETFL) | libc::O_NONBLOCK);
+    Result::ok((ours, theirs))
+}
+
+fn _run_child(args: &&mut libc::c_char, stream: libc::c_int, socket: libc::c_int, options: &Options) {
+    let result = _enter_sandbox(stream, socket, options);
+    let errno = if result.is_ok() {
+        let environment: [&mut libc::c_char; 11] = std::mem::zeroed();
+        for (i, variable) in ENVIRONMENT.iter().enumerate() {
+            environment[i] = variable.as_ptr() as &mut libc::c_char;
+        }
+        libc::execve(*args, args, &environment[0]);
+        Error::from_errno().as_errno()
+    } else {
+        eprintln!("sandbox: {}", result.unwrap_err());
+        result.unwrap_err().as_errno()
+    };
+    let errno = errno.unwrap_or(libc::EIO);
+    libc::write(socket, &errno as &void, 4);
+}
+
+fn _enter_sandbox(stream: libc::c_int, socket: libc::c_int, options: &Options) -> Result<()> {
+    // The runner blocks the signals that it reads from a file descriptor.
+    let signals: libc::sigset_t;
+    libc::sigemptyset(&signals);
+    libc::sigprocmask(libc::SIG_SETMASK, &signals, null);
+    libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+
+    sandbox::check(libc::setsid())?;
+    if options.streams == Streams::Terminal {
+        sandbox::check(libc::ioctl(stream, libc::TIOCSCTTY, 0))?;
+        sandbox::check(libc::dup2(stream, 0))?;
+    } else {
+        let null_fd = sandbox::check(libc::open("/dev/null\0".as_ptr(), libc::O_RDONLY))?;
+        sandbox::check(libc::dup2(null_fd, 0))?;
+    }
+    sandbox::check(libc::dup2(stream, 1))?;
+    sandbox::check(libc::dup2(stream, 2))?;
+    // Nothing else is inherited: all others are closed by `execve`.
+    sandbox::check(libc::syscall(libc::SYS_close_range, 3u32, ~0u32, 4u32 /* CLOSE_RANGE_CLOEXEC */))?;
+
+    // If memory runs out after all, it should be this process that has to go. And the runner should
+    // get to see it before that.
+    _write_file("/proc/self/oom_score_adj\0", "1000");
+    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+    // Huge pages make it possible to use memory faster than the runner can count.
+    libc::prctl(libc::PR_SET_THP_DISABLE, 1u64, 0u64, 0u64, 0u64);
+
+    sandbox::check(libc::chdir("/work\0".as_ptr()))?;
+    libc::umask(0o022);
+
+    let limits = &options.limits;
+    sandbox::limit(Resource::AddressSpace, limits.address_space)?;
+    sandbox::limit(Resource::CpuTime, limits.cpu_seconds)?;
+    sandbox::limit(Resource::FileSize, limits.file_size)?;
+    sandbox::limit(Resource::CoreDump, 0)?;
+    sandbox::limit(Resource::OpenFiles, 256)?;
+    sandbox::limit(Resource::LockedMemory, 1 << 20)?;
+    sandbox::limit(Resource::MessageQueues, 0)?;
+    sandbox::limit(Resource::PendingSignals, 256)?;
+    // (This one counts all processes of the user, also those in other containers. It is only for
+    // the case that the supervisor cannot keep up.)
+    sandbox::limit(Resource::Tasks, 1024)?;
+
+    sandbox::no_new_privileges()?;
+    if options.landlock > 0 {
+        policy::restrict_files(options.landlock, options.sysroot)?;
+    }
+    if options.network {
+        let filter = policy::notify_filter();
+        let listener = filter.install_with_listener()?;
+        send_fd(socket, listener.fd)?;
+    }
+    policy::restrict_calls(options.network)
+}
+
+fn _write_file(path: &[u8], contents: &[u8]) {
+    let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+    if fd >= 0 {
+        libc::write(fd, contents.as_ptr() as &void, contents.len());
+        libc::close(fd);
+    }
+}

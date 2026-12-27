@@ -1,0 +1,30 @@
+//! Settings, all of which come from environment variables
+
+use std::process::env;
+use std::string::StringBuf;
+
+/// The value of an environment variable, or something else if it is not set or is empty.
+///
+/// The value lasts as long as the process.
+fn string(name: &[u8], default: &[u8]) -> &[u8] {
+    let value = env().get(name).unwrap_or("");
+    if value.len() > 0 { value } else { default }
+}
+
+/// A number, or a default. Anything that is not a number is an error.
+fn number<T: std::builtins::Integer>(name: &[u8], default: T) -> T {
+    let value = string(name, "");
+    if value.len() == 0 {
+        return default;
+    }
+    let number = std::string::parse_integer::<T>(value, 10);
+    if number.is_none() {
+        panic!("{} is not a number: {}", name, value);
+    }
+    number.unwrap()
+}
+
+fn flag(name: &[u8]) -> bool {
+    let value = string(name, "0");
+    value == "1" || value == "true"
+}

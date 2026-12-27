@@ -1,0 +1,208 @@
+//! What a program can do with a network of its own, and what it cannot.
+//!
+//! Each line that is printed is a check; none may start with FAIL.
+
+use std::net::{TcpListener, TcpStream, UdpSocket, SocketAddr, UnixListener, UnixStream, UnixAddr, NameLookup};
+use std::io::{Readable, Writable, Error};
+use std::thread::spawn;
+use std::fmt::format;
+use std::string::StringBuf;
+use std::fs::Path;
+
+fn check(name: &[u8], ok: bool) {
+    println!("{} {}", if ok { "ok  " } else { "FAIL" }, name);
+}
+
+fn errno() -> i32 {
+    Error::from_errno().as_errno().unwrap()
+}
+
+fn address(host: &[u8], port: u16) -> SocketAddr {
+    let lookup = NameLookup::resolve(host, port).unwrap();
+    defer lookup.free();
+    lookup.next().unwrap()
+}
+
+/// Send something there and back.
+fn test_tcp(name: &[u8], bind_to: &[u8], connect_to: &[u8]) {
+    let listener = TcpListener::bind(&address(bind_to, 0)).unwrap();
+    defer listener.close();
+    let port = switch 0 { _ => local_port(listener.as_fd().value) };
+
+    let server = spawn(|&listener| -> bool {
+        let (stream, _) = listener.accept().unwrap();
+        let buf = StringBuf::new();
+        defer buf.free();
+        // This only ends when the other side is closed, and nobody else has it open.
+        stream.read_to_end(&buf).unwrap();
+        stream.write_all(buf[..]).unwrap();
+        stream.close().unwrap();
+        buf[..] as &[u8] == "ping"
+    });
+
+    let stream = TcpStream::connect(&address(connect_to, port)).unwrap();
+    stream.write_all("ping").unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let buf = StringBuf::new();
+    defer buf.free();
+    stream.read_to_end(&buf).unwrap();
+    stream.close().unwrap();
+    check(name, server.join().unwrap() && buf[..] as &[u8] == "ping");
+}
+
+fn local_port(fd: libc::c_int) -> u16 {
+    let address: libc::sockaddr_storage = std::mem::zeroed();
+    let len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    libc::getsockname(fd, &address as &mut libc::sockaddr, &len);
+    libc::ntohs((&address as &libc::sockaddr_in).sin_port)
+}
+
+/// The address that a socket is bound to must be 127.0.0.1, whatever the program has asked for.
+fn is_on_loopback(fd: libc::c_int) -> bool {
+    let address: libc::sockaddr_in = std::mem::zeroed();
+    let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    libc::getsockname(fd, &address as &mut libc::sockaddr, &len);
+    *(&address.sin_addr as &u32) == libc::htonl(0x7f000001)
+}
+
+fn inet(ip: u32, port: u16) -> libc::sockaddr_in {
+    let address: libc::sockaddr_in = std::mem::zeroed();
+    address.sin_family = libc::AF_INET as libc::sa_family_t;
+    address.sin_port = libc::htons(port);
+    *(&address.sin_addr as &mut u32) = libc::htonl(ip);
+    address
+}
+
+const LEN: libc::socklen_t = 16;
+
+fn connect(ip: u32, port: u16, kind: libc::c_int) -> i32 {
+    let fd = libc::socket(libc::AF_INET, kind, 0);
+    defer libc::close(fd);
+    let address = inet(ip, port);
+    if libc::connect(fd, &address as &libc::sockaddr, LEN) == 0 { 0 } else { errno() }
+}
+
+fn test_escapes() {
+    check("no TCP connection to the Internet", connect(0x01010101, 80, libc::SOCK_STREAM) == libc::ENETUNREACH);
+    check("no UDP connection to the Internet", connect(0x08080808, 53, libc::SOCK_DGRAM) == libc::ENETUNREACH);
+    check("no TCP connection to a private network", connect(0x0a000001, 443, libc::SOCK_STREAM) == libc::ENETUNREACH);
+    check("no TCP connection to cloud metadata", connect(0xa9fea9fe, 80, libc::SOCK_STREAM) == libc::ENETUNREACH);
+    check("no connection to the runner", connect(0x7f000001, 7000, libc::SOCK_STREAM) == libc::ECONNREFUSED);
+
+    let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+    let outside = inet(0x08080808, 53);
+    let ret = libc::sendto(fd, "x".as_ptr() as &void, 1, 0, &outside as &libc::sockaddr, LEN);
+    check("no datagram to the Internet", ret == -1 && errno() == libc::ENETUNREACH);
+
+    let iov = libc::iovec { iov_base: "x".as_ptr() as &mut void, iov_len: 1 };
+    let message: libc::msghdr = std::mem::zeroed();
+    message.msg_name = &outside as &mut void;
+    message.msg_namelen = LEN;
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    check("no sendmsg to the Internet", libc::sendmsg(fd, &message, 0) == -1 && errno() == libc::EPERM);
+
+    let option = [0x83u8, 7, 4, 8, 8, 8, 8, 0]; // a loose source route
+    let ret = libc::setsockopt(fd, libc::IPPROTO_IP, libc::IP_OPTIONS, &option[0] as &void, 8);
+    check("no source routes", ret == -1);
+    let ret = libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_BINDTODEVICE, "eth0".as_ptr() as &void, 4);
+    check("no binding to an interface", ret == -1);
+    libc::close(fd);
+
+    let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+    let ret = libc::sendto(fd, "x".as_ptr() as &void, 1, 0x20000000, &outside as &libc::sockaddr, LEN);
+    check("no TCP Fast Open", ret == -1);
+    libc::close(fd);
+
+    let any = inet(0, 0);
+    let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+    libc::bind(fd, &any as &libc::sockaddr, LEN);
+    check("0.0.0.0 is only this machine", is_on_loopback(fd));
+    libc::close(fd);
+
+    let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+    let ret = libc::listen(fd, 1);
+    check("a listener without an address is only for this machine", ret == 0 && is_on_loopback(fd));
+    libc::close(fd);
+
+    for (name, family, kind) in [
+        ("raw", libc::AF_INET, libc::SOCK_RAW),
+        ("raw IPv6", libc::AF_INET6, libc::SOCK_RAW),
+        ("packet", libc::AF_PACKET, libc::SOCK_RAW),
+        ("netlink", libc::AF_NETLINK, libc::SOCK_RAW),
+        ("vsock", 40, libc::SOCK_STREAM),
+        ("alg", 38, libc::SOCK_SEQPACKET)
+    ] {
+        check(name, libc::socket(family, kind, 0) == -1);
+    }
+}
+
+/// Another thread swaps the address all the time. Whichever the runner sees, it is the one it uses.
+fn test_race() {
+    let address = inet(0x7f000001, 9);
+    let done = false;
+    let swapper = spawn(|&address, &done| {
+        while !*std::intrinsics::volatile(&done) {
+            *(&address.sin_addr as &mut u32) = libc::htonl(0x01010101);
+            *(&address.sin_addr as &mut u32) = libc::htonl(0x7f000001);
+        }
+    });
+    let escaped = false;
+    for _ in 0..3000 {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, 0);
+        let ret = libc::connect(fd, &address as &libc::sockaddr, LEN);
+        let error = if ret == 0 { 0 } else { errno() };
+        if error == libc::EINPROGRESS {
+            // On this machine, the answer (that there is no server on port 9) is there at once.
+            let len = 4u32;
+            libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ERROR, &error as &mut void, &len);
+        }
+        if error != libc::ECONNREFUSED && error != libc::ENETUNREACH {
+            escaped = true;
+        }
+        libc::close(fd);
+    }
+    *std::intrinsics::volatile(&done) = true;
+    let _ = swapper.join();
+    check("changing the address while it is checked", !escaped);
+}
+
+fn test_udp() {
+    let a = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+    let b = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+    let any = inet(0, 0);
+    libc::bind(a, &any as &libc::sockaddr, LEN);
+    let to = inet(0x7f000001, local_port(a));
+    let sent = libc::sendto(b, "hello".as_ptr() as &void, 5, 0, &to as &libc::sockaddr, LEN);
+    let buf: [u8; 16];
+    let n = libc::recv(a, &buf[0] as &mut void, 16, 0);
+    check("UDP", sent == 5 && n == 5 && buf[..5] as &[u8] == "hello");
+    libc::close(a);
+    let c = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+    check("a UDP port can be used again", libc::bind(c, &to as &libc::sockaddr, LEN) == 0);
+}
+
+fn test_unix(path: &[u8]) {
+    let address = UnixAddr::from_path(Path::new(path)).unwrap();
+    let listener = UnixListener::bind(&address).unwrap();
+    let client = UnixStream::connect(&address).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    client.write_all("unix").unwrap();
+    client.close().unwrap();
+    let buf = StringBuf::new();
+    server.read_to_end(&buf).unwrap();
+    check(path, buf[..] as &[u8] == "unix");
+}
+
+fn main() {
+    test_tcp("TCP on localhost", "localhost", "localhost");
+    test_tcp("TCP on 0.0.0.0", "0.0.0.0", "127.0.0.1");
+    test_tcp("TCP over IPv6", "::1", "::1");
+    test_udp();
+    test_unix("/tmp/a.sock");
+    test_unix("relative.sock");
+    check("a server for others to see", std::net::UnixListener::bind(&UnixAddr::from_path(Path::new("/dev/shm/x")).unwrap()).is_err());
+    test_escapes();
+    test_race();
+    println!("done");
+}

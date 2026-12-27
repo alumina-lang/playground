@@ -1,0 +1,182 @@
+//! All processes in the container but the runner, and what they use
+//!
+//! The runner is the first process in a container of its own, so all others are there because of
+//! the program that is running. There is nothing that a program could do to hide one of its own.
+
+use std::collections::Vector;
+use std::fs::{File, Path, read_directory};
+use std::string::{StringBuf, split, trim, starts_with, rfind_char};
+use std::option::try;
+
+/// Append the process IDs of all processes but this one.
+fn list(pids: &mut Vector<libc::pid_t>) {
+    let entries = read_directory(Path::new("/proc"));
+    if entries.is_err() {
+        return;
+    }
+    let entries = entries.unwrap();
+    defer entries.close();
+
+    let own = libc::getpid();
+    for entry in entries {
+        if entry.is_err() {
+            break;
+        }
+        let pid = i32::parse(entry.unwrap().name());
+        if pid.is_some() && pid.unwrap() != own {
+            pids.push(pid.unwrap());
+        }
+    }
+}
+
+/// Kill all processes but this one, and wait until they are gone.
+///
+/// Returns the wait status of one of them, if it is among them.
+fn kill_all(child: libc::pid_t) -> Option<libc::c_int> {
+    // Nothing that this process is not the parent of (or becomes, being the first one) can exist.
+    assert_eq!(libc::getpid(), 1);
+    let child_status: Option<libc::c_int> = Option::none();
+    loop {
+        libc::kill(-1, libc::SIGKILL);
+        let status: libc::c_int;
+        let pid = libc::waitpid(-1, &status, 0);
+        if pid == child {
+            child_status = Option::some(status);
+        }
+        if pid < 0 && std::io::Error::from_errno().as_errno() == Option::some(libc::ECHILD) {
+            break;
+        }
+    }
+    child_status
+}
+
+/// What the container uses, as counted by the kernel
+struct Usage {
+    /// Memory in bytes, without files that are only cached
+    memory: u64,
+    /// Processor time in microseconds
+    cpu_micros: u64,
+    /// Processes and threads
+    tasks: u64,
+}
+
+impl Usage {
+    /// What is used now. This includes the runner itself.
+    fn now() -> Usage {
+        let cgroup = Usage::from_cgroup();
+        if cgroup.is_some() { cgroup.unwrap() } else { Usage::from_processes() }
+    }
+
+    /// What was used since then.
+    fn since(self: &Usage, start: &Usage) -> Usage {
+        Usage {
+            memory: self.memory.saturating_sub(start.memory),
+            cpu_micros: self.cpu_micros.saturating_sub(start.cpu_micros),
+            tasks: self.tasks.saturating_sub(start.tasks),
+        }
+    }
+
+    /// From the container's control group (version 2), if it can be seen
+    fn from_cgroup() -> Option<Usage> {
+        let current = read_number("/sys/fs/cgroup/memory.current")?;
+        let tasks = read_number("/sys/fs/cgroup/pids.current")?;
+        let cached = read_field("/sys/fs/cgroup/memory.stat", "active_file")?
+            + read_field("/sys/fs/cgroup/memory.stat", "inactive_file")?;
+        let cpu = read_field("/sys/fs/cgroup/cpu.stat", "usage_usec")?;
+        Option::some(Usage {
+            memory: current.saturating_sub(cached),
+            cpu_micros: cpu,
+            tasks: tasks,
+        })
+    }
+
+    /// The sum of all processes. Those that have ended are not in it.
+    fn from_processes() -> Usage {
+        let usage = Usage { memory: 0, cpu_micros: 0, tasks: 0 };
+        let pids: Vector<libc::pid_t> = Vector::new();
+        defer pids.free();
+        list(&pids);
+        for pid in pids {
+            let process = Usage::of_process(pid).unwrap_or(Usage { memory: 0, cpu_micros: 0, tasks: 1 });
+            usage.memory += process.memory;
+            usage.cpu_micros += process.cpu_micros;
+            usage.tasks += process.tasks;
+        }
+        usage
+    }
+
+    fn of_process(pid: libc::pid_t) -> Option<Usage> {
+        use std::fmt::format;
+
+        let path = format!("/proc/{}/stat", pid).unwrap();
+        defer path.free();
+        let buf: [u8; 1024];
+        let stat = read_file(path[..], &buf)?;
+
+        // The name of the process, in parentheses, can have anything in it. Fields are counted from
+        // the state, which is the third one, on.
+        let start = stat.rfind_char(')')? + 2;
+        let usage = Usage { memory: 0, cpu_micros: 0, tasks: 0 };
+        for (i, field) in stat[start..].split(" ").enumerate() {
+            let value = u64::parse(field).unwrap_or(0u64);
+            switch i + 3 {
+                14, 15 => usage.cpu_micros += value * 10000,
+                20 => usage.tasks = value,
+                24 => usage.memory = value * 4096,
+                _ => {}
+            }
+        }
+        Option::some(usage)
+    }
+}
+
+fn read_file(path: &[u8], buf: &mut [u8]) -> Option<&[u8]> {
+    let file = File::open(Path::new(path));
+    if file.is_err() {
+        return Option::none();
+    }
+    let file = file.unwrap();
+    defer file.close();
+    let len = file.read(buf);
+    if len.is_err() {
+        return Option::none();
+    }
+    Option::some(buf[..len.unwrap()] as &[u8])
+}
+
+fn read_number(path: &[u8]) -> Option<u64> {
+    let buf: [u8; 64];
+    u64::parse(read_file(path, &buf)?.trim())
+}
+
+/// The number after `name` in a file with one name and number per line
+fn read_field(path: &[u8], name: &[u8]) -> Option<u64> {
+    let buf: [u8; 4096];
+    find_field(read_file(path, &buf)?, name)
+}
+
+fn find_field(contents: &[u8], name: &[u8]) -> Option<u64> {
+    for line in contents.split("\n") {
+        if line.starts_with(name) && line.len() > name.len() && line[name.len()] == ' ' {
+            return u64::parse(line[name.len() + 1..]);
+        }
+    }
+    Option::none()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_find_field() {
+        let stat = "anon 5\nactive_file_x 6\nactive_file 7\n";
+        assert_eq!(find_field(stat, "active_file"), Option::some(7u64));
+        assert!(find_field(stat, "inactive_file").is_none());
+    }
+
+    #[test]
+    fn test_usage() {
+        let usage = Usage::of_process(libc::getpid()).unwrap();
+        assert!(usage.memory > 100000);
+        assert!(usage.tasks >= 1);
+    }
+}

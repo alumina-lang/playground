@@ -1,0 +1,247 @@
+#![cfg(target_os = "linux")]
+
+//! Landlock: limit which files a process can reach, and more
+//!
+//! A [Ruleset] denies everything that the kernel knows how to deny, apart from what its rules allow.
+//! Newer kernels know more: see [version] and [Ruleset::new].
+//!
+//! Some things are never denied: changing into a directory, `stat`, `readlink` and changing the
+//! mode, owner or timestamps of a file. Files that are open already can be used as before.
+
+use std::io::{Error, Result};
+use std::ffi::CString;
+
+/// Run a file
+const EXECUTE: u64 = 1 << 0;
+/// Open a file for writing
+const WRITE_FILE: u64 = 1 << 1;
+/// Open a file for reading
+const READ_FILE: u64 = 1 << 2;
+/// List a directory
+const READ_DIR: u64 = 1 << 3;
+/// Remove an empty directory, or rename one
+const REMOVE_DIR: u64 = 1 << 4;
+/// Remove a file, or rename one
+const REMOVE_FILE: u64 = 1 << 5;
+/// Make a character device
+const MAKE_CHAR: u64 = 1 << 6;
+/// Make a directory
+const MAKE_DIR: u64 = 1 << 7;
+/// Make a regular file
+const MAKE_REG: u64 = 1 << 8;
+/// Make a UNIX domain socket
+const MAKE_SOCK: u64 = 1 << 9;
+/// Make a named pipe
+const MAKE_FIFO: u64 = 1 << 10;
+/// Make a block device
+const MAKE_BLOCK: u64 = 1 << 11;
+/// Make a symbolic link
+const MAKE_SYM: u64 = 1 << 12;
+/// Link or rename a file from or to a different directory
+const REFER: u64 = 1 << 13;
+/// Truncate a file (since version 3)
+const TRUNCATE: u64 = 1 << 14;
+/// Use `ioctl` on a device that was opened since (since version 5)
+const IOCTL_DEV: u64 = 1 << 15;
+/// Connect to a UNIX domain socket that was not made in the sandbox, by its path (since version 9)
+const RESOLVE_UNIX: u64 = 1 << 16;
+
+/// Read files and list directories
+const READ: u64 = READ_FILE | READ_DIR;
+/// All that programs do in a directory of their own, but for running files. Devices cannot be made.
+const READ_WRITE: u64 = READ | WRITE_FILE | TRUNCATE | REMOVE_DIR | REMOVE_FILE | MAKE_DIR | MAKE_REG
+    | MAKE_SOCK | MAKE_FIFO | MAKE_SYM | REFER | RESOLVE_UNIX;
+/// Those of the rights that make sense for something that is not a directory
+const FOR_FILES: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV | RESOLVE_UNIX;
+
+const _BIND_TCP: u64 = 1 << 0;
+const _CONNECT_TCP: u64 = 1 << 1;
+const _BIND_UDP: u64 = 1 << 2;
+const _CONNECT_SEND_UDP: u64 = 1 << 3;
+
+const _SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+const _SCOPE_SIGNAL: u64 = 1 << 1;
+
+const _PERMISSION_NAMESPACE_USE: u64 = 1 << 0;
+const _PERMISSION_CAPABILITY_USE: u64 = 1 << 1;
+
+const _CREATE_RULESET_VERSION: u32 = 1;
+const _RULE_PATH_BENEATH: u32 = 1;
+
+struct _RulesetAttr {
+    handled_access_fs: u64,
+    handled_access_net: u64,
+    scoped: u64,
+    quiet_access_fs: u64,
+    quiet_access_net: u64,
+    quiet_scoped: u64,
+    handled_permissions: u64,
+}
+
+#[packed]
+struct _PathBeneathAttr {
+    allowed_access: u64,
+    parent_fd: i32,
+}
+
+/// The version of Landlock that the kernel has, or an error if it has none or if it is disabled.
+fn version() -> Result<i32> {
+    let version = sandbox::check(libc::syscall(
+        libc::SYS_landlock_create_ruleset,
+        null as &void,
+        0usize,
+        _CREATE_RULESET_VERSION
+    ))?;
+    Result::ok(version as i32)
+}
+
+/// All that a process will be allowed to do
+struct Ruleset {
+    /// The rights to files that this ruleset is about. All others are left alone.
+    handled: u64,
+    _fd: libc::c_int,
+}
+
+impl Ruleset {
+    /// A ruleset that denies all that this version of Landlock (see [version]) can deny:
+    ///
+    /// - version 1: files,
+    /// - version 2: moving files between directories (which is *never* allowed with version 1),
+    /// - version 3: truncating files,
+    /// - version 4: binding and connecting TCP sockets,
+    /// - version 5: `ioctl` on devices,
+    /// - version 6: signals to, and abstract UNIX domain sockets of, processes outside of the
+    ///   sandbox. (Debugging them, and all that needs the same permission, was never allowed.)
+    /// - version 9: UNIX domain sockets outside of the sandbox,
+    /// - version 10: UDP sockets,
+    /// - version 12: capabilities, and making or entering namespaces.
+    fn new(version: i32) -> Result<Ruleset> {
+        let attr: _RulesetAttr = std::mem::zeroed();
+        attr.handled_access_fs = switch version {
+            1 => REFER - 1,
+            2 => TRUNCATE - 1,
+            3, 4 => IOCTL_DEV - 1,
+            5, 6, 7, 8 => RESOLVE_UNIX - 1,
+            _ => RESOLVE_UNIX * 2 - 1,
+        };
+        if version >= 4 {
+            attr.handled_access_net |= _BIND_TCP | _CONNECT_TCP;
+        }
+        if version >= 6 {
+            attr.scoped = _SCOPE_ABSTRACT_UNIX_SOCKET | _SCOPE_SIGNAL;
+        }
+        if version >= 10 {
+            attr.handled_access_net |= _BIND_UDP | _CONNECT_SEND_UDP;
+        }
+        if version >= 12 {
+            attr.handled_permissions = _PERMISSION_NAMESPACE_USE | _PERMISSION_CAPABILITY_USE;
+        }
+
+        // (Fields that an older kernel does not know are fine if they are 0.)
+        let fd = sandbox::check(libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            &attr,
+            std::mem::size_of::<_RulesetAttr>(),
+            0u32
+        ))?;
+        Result::ok(Ruleset { handled: attr.handled_access_fs, _fd: fd as libc::c_int })
+    }
+
+    /// Allow something for a file, or for a directory and all below it.
+    ///
+    /// The rights that this version of Landlock does not know are left out, as are the ones that are
+    /// only for directories if `path` is something else.
+    fn allow_path(self: &Ruleset, path: &[u8], rights: u64) -> Result<()> {
+        let c_path = CString::from_slice(path);
+        defer c_path.free();
+
+        let fd = sandbox::check(libc::open(c_path.ptr, libc::O_PATH | libc::O_CLOEXEC))?;
+        defer libc::close(fd);
+
+        let stat: libc::stat_t;
+        sandbox::check(libc::fstat(fd, &stat))?;
+        if stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            rights &= FOR_FILES;
+        }
+
+        let attr = _PathBeneathAttr { allowed_access: rights & self.handled, parent_fd: fd };
+        sandbox::check(libc::syscall(
+            libc::SYS_landlock_add_rule,
+            self._fd,
+            _RULE_PATH_BENEATH,
+            &attr,
+            0u32
+        ))?;
+        Result::ok(())
+    }
+
+    /// Like [allow_path], but it is fine if there is no such file.
+    fn allow_path_if_exists(self: &Ruleset, path: &[u8], rights: u64) -> Result<()> {
+        let result = self.allow_path(path, rights);
+        if result.is_err() && result.unwrap_err().as_errno() == Option::some(libc::ENOENT) {
+            return Result::ok(());
+        }
+        result
+    }
+
+    /// Restrict the calling thread and all that it will start, for good.
+    fn restrict_self(self: &Ruleset) -> Result<()> {
+        sandbox::check(libc::syscall(libc::SYS_landlock_restrict_self, self._fd, 0u32))?;
+        Result::ok(())
+    }
+
+    /// @ std::io::Closeable::close
+    fn close(self: &mut Ruleset) {
+        if self._fd >= 0 {
+            libc::close(self._fd);
+            self._fd = -1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sandbox::tests::in_child;
+
+    fn can_open(path: &libc::c_char, flags: libc::c_int) -> bool {
+        let fd = libc::open(path, flags);
+        if fd >= 0 {
+            libc::close(fd);
+        }
+        fd >= 0
+    }
+
+    #[test]
+    fn test_files() {
+        assert_eq!(in_child(|| -> i32 {
+            sandbox::no_new_privileges().unwrap();
+            let rules = Ruleset::new(version().unwrap()).unwrap();
+            rules.allow_path("/usr", READ).unwrap();
+            rules.allow_path("/dev/null", READ_WRITE).unwrap();
+            rules.allow_path_if_exists("/there/is/no/such/file", READ).unwrap();
+            rules.restrict_self().unwrap();
+
+            if !can_open("/usr".as_ptr(), libc::O_RDONLY) { return 1; }
+            if !can_open("/dev/null\0".as_ptr(), libc::O_RDWR) { return 2; }
+            if can_open("/etc/passwd\0".as_ptr(), libc::O_RDONLY) { return 3; }
+            if can_open("/usr/new\0".as_ptr(), libc::O_WRONLY | libc::O_CREAT) { return 4; }
+            if can_open("/proc/1/environ\0".as_ptr(), libc::O_RDONLY) { return 5; }
+            7
+        }), 7);
+    }
+
+    #[test]
+    fn test_signals() {
+        assert_eq!(in_child(|| -> i32 {
+            let version = version().unwrap();
+            if version < 6 { return 7; }
+
+            sandbox::no_new_privileges().unwrap();
+            let rules = Ruleset::new(version).unwrap();
+            rules.restrict_self().unwrap();
+            if libc::kill(libc::getppid(), 0) == 0 { return 1; }
+            if libc::kill(libc::getpid(), 0) != 0 { return 2; }
+            7
+        }), 7);
+    }
+}

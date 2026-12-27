@@ -1,0 +1,156 @@
+//! The files that a program leaves behind
+
+use std::io::{Error, Result};
+use std::collections::Vector;
+use std::ffi::CString;
+use std::string::StringBuf;
+
+/// Remove everything in a directory, but not the directory itself.
+///
+/// No program must be running that could still change it. It can have left anything: directories that
+/// cannot be read, or that are nested so deeply that neither a path nor recursion can get there. So
+/// this does not go down. It moves the directories that it finds up, until there are only empty ones.
+fn clear(path: &[u8]) -> Result<()> {
+    let c_path = CString::from_slice(path);
+    defer c_path.free();
+
+    let top = sandbox::check(libc::open(c_path.ptr, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC))?;
+    defer libc::close(top);
+
+    let moved = 0u64;
+    while _clear_once(top, &moved)? {}
+    Result::ok(())
+}
+
+/// Returns whether there was anything.
+fn _clear_once(top: libc::c_int, moved: &mut u64) -> Result<bool> {
+    let names = _names(top)?;
+    defer names.free();
+    for name in names {
+        let c_name = CString::from_raw(name);
+        if libc::unlinkat(top, name, 0) != 0 {
+            _clear_directory(top, name, moved)?;
+        }
+        c_name.free();
+    }
+    Result::ok(names.len() > 0)
+}
+
+fn _clear_directory(top: libc::c_int, name: &libc::c_char, moved: &mut u64) -> Result<()> {
+    use std::fmt::format;
+
+    if libc::unlinkat(top, name, libc::AT_REMOVEDIR) == 0 {
+        return Result::ok(());
+    }
+    // (It is the same user's, but may not have the permissions.)
+    sandbox::check(libc::fchmodat(top, name, 0o700, 0))?;
+    let dir = sandbox::check(libc::openat(
+        top, name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC
+    ))?;
+    defer libc::close(dir);
+
+    let names = _names(dir)?;
+    defer names.free();
+    for name in names {
+        let c_name = CString::from_raw(name);
+        if libc::unlinkat(dir, name, 0) != 0 && libc::unlinkat(dir, name, libc::AT_REMOVEDIR) != 0 {
+            // To move a directory, it has to be writable too.
+            libc::fchmodat(dir, name, 0o700, 0);
+            *moved += 1;
+            let new_name = format!(".removed-{}\0", *moved).unwrap();
+            let ret = libc::renameat(dir, name, top, new_name[..].as_ptr());
+            new_name.free();
+            // (If there is something of this name already, it is gone the next time.)
+            if ret != 0 && Error::from_errno().as_errno() != Option::some(libc::ENOTEMPTY) {
+                c_name.free();
+                return Result::err(Error::from_errno());
+            }
+        }
+        c_name.free();
+    }
+    libc::unlinkat(top, name, libc::AT_REMOVEDIR);
+    Result::ok(())
+}
+
+/// The names of all entries of a directory, to be freed by the caller
+fn _names(dir: libc::c_int) -> Result<Vector<&libc::c_char>> {
+    let fd = sandbox::check(libc::openat(dir, ".\0".as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC))?;
+    let stream = libc::fdopendir(fd);
+    if stream == null {
+        let error = Error::from_errno();
+        libc::close(fd);
+        return Result::err(error);
+    }
+    defer libc::closedir(stream);
+
+    let names: Vector<&libc::c_char> = Vector::new();
+    loop {
+        let entry = libc::readdir(stream);
+        if entry == null {
+            break;
+        }
+        let name = std::ffi::CString::from_raw(&(*entry).d_name[0]).as_slice();
+        if name != "." && name != ".." {
+            names.push(CString::from_slice(name).ptr);
+        }
+    }
+    Result::ok(names)
+}
+
+/// Read a file, up to a number of bytes.
+///
+/// It could be a link or a pipe instead by now, so those are not opened.
+fn read(path: &[u8], limit: usize) -> Result<StringBuf> {
+    let c_path = CString::from_slice(path);
+    defer c_path.free();
+    let fd = sandbox::check(libc::open(
+        c_path.ptr, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC
+    ))?;
+    defer libc::close(fd);
+
+    let contents = StringBuf::new();
+    let buf: [u8; 16384];
+    while contents.len() < limit {
+        let room = limit - contents.len();
+        let n = libc::read(fd, &buf[0] as &mut void, if room < buf.len() { room } else { buf.len() });
+        if n <= 0 {
+            break;
+        }
+        contents.extend_from_slice(buf[..n as usize]);
+    }
+    Result::ok(contents)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{Path, File, create_directory, remove_directory, exists};
+    use std::fmt::format;
+
+    #[test]
+    fn test_clear() {
+        let dir = format!("/tmp/test-clear-{}", libc::getpid()).unwrap();
+        defer dir.free();
+        create_directory(Path::new(dir[..])).unwrap();
+        let c_dir = CString::from_slice(dir[..]);
+        defer c_dir.free();
+        let fd = libc::open(c_dir.ptr, libc::O_RDONLY);
+
+        // Much deeper than the longest possible path, and without permissions
+        let current = fd;
+        for _ in 0..3000 {
+            assert_eq!(libc::mkdirat(current, "nested-directory\0".as_ptr(), 0o700), 0);
+            let next = libc::openat(current, "nested-directory\0".as_ptr(), libc::O_RDONLY);
+            libc::close(libc::openat(current, "file\0".as_ptr(), libc::O_CREAT | libc::O_WRONLY, 0));
+            libc::fchmod(current, 0);
+            libc::close(current);
+            current = next;
+        }
+        libc::close(current);
+        libc::chmod(c_dir.ptr, 0o700);
+        libc::symlink("/usr\0".as_ptr(), format!("{}/link\0", dir).unwrap()[..].as_ptr());
+
+        clear(dir[..]).unwrap();
+        remove_directory(Path::new(dir[..])).unwrap();
+        assert!(exists(Path::new("/usr/bin")));
+    }
+}

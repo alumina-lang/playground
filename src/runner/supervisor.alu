@@ -1,0 +1,365 @@
+//! Watching over all processes of a run until they are gone
+//!
+//! The supervisor is a single thread that never waits for anything but the next event, so whatever a
+//! program does, its limits are enforced.
+
+use std::io::Result;
+use std::string::StringBuf;
+use std::time::Instant;
+use std::option::Option;
+use wire::{Channel, Kind};
+use json::JsonValue;
+use sandbox::seccomp::Listener;
+use runner::Runner;
+use runner::loopback::Loopback;
+use runner::processes;
+use runner::processes::Usage;
+use runner::spawn::{Child, Streams};
+
+/// Limits of all processes of a run together
+struct Limits {
+    /// Seconds from the start, or from the last time that the user has typed something
+    seconds: f64,
+    /// Seconds from the start, in any case
+    max_seconds: f64,
+    cpu_seconds: f64,
+    memory: u64,
+    tasks: u64,
+    /// Bytes of output
+    output: u64,
+}
+
+/// Why a run was ended before the program did so itself
+enum Reason {
+    None,
+    /// The user is gone, or has pressed the button.
+    Stopped,
+    Time,
+    CpuTime,
+    Memory,
+    Output,
+}
+
+impl Reason {
+    fn name(self: Reason) -> &[u8] {
+        switch self {
+            Reason::Stopped => "stopped",
+            Reason::Time => "time",
+            Reason::CpuTime => "cpu",
+            Reason::Memory => "memory",
+            Reason::Output => "output",
+            _ => ""
+        }
+    }
+}
+
+struct Outcome {
+    /// Of the first process
+    status: std::process::ExitStatus,
+    reason: Reason,
+    seconds: f64,
+    cpu_seconds: f64,
+    /// The most memory that was used at the same time, in bytes
+    peak_memory: u64,
+}
+
+/// Input that the program did not read yet is limited to this many bytes.
+const MAX_INPUT: usize = 65536;
+/// Output is not read while more than this waits to be sent.
+const MAX_PENDING: usize = 262144;
+/// How often limits are checked, in milliseconds
+const INTERVAL: i32 = 5;
+
+struct Supervisor {
+    runner: &mut Runner,
+    client: &mut Channel,
+    child: &mut Child,
+    limits: Limits,
+    /// Where output goes if it is not sent to the client right away
+    collected: Option<&mut StringBuf>,
+    network: Loopback,
+
+    /// What the user has typed that the program did not get yet. The user can be faster than the
+    /// compiler, so this outlasts it.
+    _input: &mut StringBuf,
+    _takes_input: bool,
+    _output_bytes: u64,
+    _output_open: bool,
+    _started: Instant,
+    _last_input: Instant,
+    _usage: Usage,
+    _peak_memory: u64,
+    _status: Option<libc::c_int>,
+    _reason: Reason,
+}
+
+impl Supervisor {
+    fn new(
+        runner: &mut Runner,
+        client: &mut Channel,
+        child: &mut Child,
+        before: Usage,
+        limits: Limits,
+        input: &mut StringBuf,
+        collected: Option<&mut StringBuf>
+    ) -> Supervisor {
+        let now = Instant::now();
+        Supervisor {
+            runner: runner,
+            client: client,
+            child: child,
+            limits: limits,
+            collected: collected,
+            network: Loopback::new(runner.port),
+            _input: input,
+            _takes_input: collected.is_none(),
+            _output_bytes: 0,
+            _output_open: true,
+            _started: now,
+            _last_input: now,
+            _usage: before,
+            _peak_memory: 0,
+            _status: Option::none(),
+            _reason: Reason::None,
+        }
+    }
+
+    /// @ std::mem::Freeable::free
+    fn free(self: &mut Supervisor) {
+        self.network.free();
+    }
+
+    /// Go on until the program ends, or has to. After this, all processes are gone.
+    fn run(self: &mut Supervisor) -> Outcome {
+        let usage = Usage { memory: 0, cpu_micros: 0, tasks: 0 };
+
+        // (Some may have arrived together with the request.)
+        self._handle_messages();
+        while self._status.is_none() && self._reason == Reason::None {
+            self._wait_for_events();
+            self._reap();
+            usage = Usage::now().since(&self._usage);
+            if usage.memory > self._peak_memory {
+                self._peak_memory = usage.memory;
+            }
+            self._check_limits(&usage);
+        }
+        let seconds = self._started.elapsed().total_secs();
+
+        // What the program started in the background ends with it. After this, no one can write to
+        // the terminal any more, so that what is there is all.
+        let status = processes::kill_all(self.child.pid);
+        if self._status.is_none() {
+            self._status = status;
+        }
+        while self._output_open && self._output_bytes <= self.limits.output && !self.client.closed {
+            self.client.drain(1000);
+            if !self._read_output() {
+                break;
+            }
+        }
+
+        Outcome {
+            status: std::process::ExitStatus::from_wait_status(self._status.unwrap_or(0)),
+            reason: self._reason,
+            seconds: seconds,
+            cpu_seconds: usage.cpu_micros as f64 / 1000000.0,
+            peak_memory: self._peak_memory,
+        }
+    }
+
+    fn _wait_for_events(self: &mut Supervisor) {
+        let input_ready = self._takes_input && self._input.len() > 0;
+        let output_wanted = self._output_open && self.client.pending() < MAX_PENDING;
+        let stream_events = 0i32;
+        if output_wanted { stream_events |= libc::POLLIN as i32; }
+        if input_ready { stream_events |= libc::POLLOUT as i32; }
+
+        let client_events = libc::POLLIN as i32;
+        if self.client.pending() > 0 { client_events |= libc::POLLOUT as i32; }
+
+        // (Negative file descriptors are ignored.)
+        let listener_fd = if self.child.listener.is_some() { self.child.listener.unwrap().fd } else { -1 };
+        let polls = [
+            libc::pollfd { fd: self.client.fd, events: client_events as i16, revents: 0 },
+            libc::pollfd {
+                fd: if stream_events != 0 { self.child.stream } else { -1 },
+                events: stream_events as i16,
+                revents: 0
+            },
+            libc::pollfd { fd: listener_fd, events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: self.runner.signals, events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: self.runner.socket, events: libc::POLLIN, revents: 0 },
+        ];
+        if libc::poll(&polls[0], polls.len() as libc::nfds_t, INTERVAL) <= 0 {
+            return;
+        }
+
+        if polls[0].revents != 0 {
+            self._handle_client();
+        }
+        if polls[1].revents & libc::POLLOUT != 0 {
+            self._write_input();
+        }
+        if polls[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 && output_wanted {
+            self._read_output();
+        }
+        if polls[2].revents & libc::POLLIN != 0 {
+            self._handle_system_call();
+        } else if polls[2].revents != 0 {
+            // All processes that had the filter are gone.
+            self.child.listener._inner.close();
+            self.child.listener = Option::none();
+        }
+        if polls[3].revents != 0 {
+            self.runner.read_signals();
+            if self.runner.stopping {
+                self._reason = Reason::Stopped;
+            }
+        }
+        if polls[4].revents != 0 {
+            self.runner.refuse();
+        }
+    }
+
+    fn _handle_client(self: &mut Supervisor) {
+        self.client.flush();
+        self.client.receive();
+        self._handle_messages();
+    }
+
+    fn _handle_messages(self: &mut Supervisor) {
+        loop {
+            let message = self.client.next();
+            if message.is_none() {
+                break;
+            }
+            let message = message.unwrap();
+            if message.kind == Kind::Data {
+                if self._input.len() + message.payload.len() <= MAX_INPUT {
+                    self._input.extend_from_slice(message.payload);
+                }
+                self._last_input = Instant::now();
+                self._write_input();
+            } else {
+                self._handle_request(message.payload);
+            }
+        }
+        if self.client.closed && self._reason == Reason::None {
+            self._reason = Reason::Stopped;
+        }
+    }
+
+    fn _handle_request(self: &mut Supervisor, text: &[u8]) {
+        let request = JsonValue::parse(text);
+        if request.is_err() {
+            return;
+        }
+        let request = request.unwrap();
+        defer request.free();
+
+        let kind = runner::string_field(&request, "type", "");
+        if kind == "kill" {
+            self._reason = Reason::Stopped;
+        } else if kind == "resize" {
+            let size = libc::winsize {
+                ws_row: runner::number_field(&request, "rows", 24, 1, 500) as u16,
+                ws_col: runner::number_field(&request, "cols", 80, 1, 500) as u16,
+                ws_xpixel: 0,
+                ws_ypixel: 0
+            };
+            libc::ioctl(self.child.stream, libc::TIOCSWINSZ, &size);
+        }
+    }
+
+    fn _write_input(self: &mut Supervisor) {
+        if !self._takes_input || self._input.len() == 0 {
+            return;
+        }
+        let n = libc::write(self.child.stream, self._input[..].as_ptr() as &void, self._input.len());
+        if n > 0 {
+            let rest = StringBuf::from_slice(self._input[n as usize..]);
+            self._input.free();
+            *self._input = rest;
+        }
+    }
+
+    /// Returns whether there could be more.
+    fn _read_output(self: &mut Supervisor) -> bool {
+        let buf: [u8; 32768];
+        let n = libc::read(self.child.stream, &buf[0] as &mut void, buf.len());
+        if n <= 0 {
+            // (For a terminal, it is an error if nobody has the other side open any more.)
+            let errno = std::io::Error::from_errno().as_errno();
+            if n == 0 || errno != Option::some(libc::EAGAIN) {
+                self._output_open = false;
+            }
+            return false;
+        }
+
+        let output = buf[..n as usize] as &[u8];
+        let room = self.limits.output.saturating_sub(self._output_bytes);
+        self._output_bytes += n as u64;
+        if output.len() as u64 > room {
+            output = output[..room as usize];
+            if self._reason == Reason::None {
+                self._reason = Reason::Output;
+            }
+        }
+        if self.collected.is_some() {
+            self.collected.unwrap().extend_from_slice(output);
+        } else if output.len() > 0 {
+            self.client.send(Kind::Data, output);
+        }
+        true
+    }
+
+    fn _handle_system_call(self: &mut Supervisor) {
+        let listener = self.child.listener.unwrap();
+        let notification = listener.receive();
+        if notification.is_err() {
+            return;
+        }
+        let notification = notification.unwrap();
+        if Loopback::handles(notification.call) {
+            self.network.handle(&listener, &notification);
+        } else {
+            // A new process or thread. It is fine to let the kernel do it: nothing but the number of
+            // those that there are already matters.
+            let tasks = Usage::now().since(&self._usage).tasks;
+            if tasks < self.limits.tasks {
+                listener.proceed(&notification);
+            } else {
+                listener.fail(&notification, libc::EAGAIN);
+            }
+        }
+    }
+
+    /// Collect all processes that have ended.
+    fn _reap(self: &mut Supervisor) {
+        loop {
+            let status: libc::c_int;
+            let pid = libc::waitpid(-1, &status, libc::WNOHANG);
+            if pid <= 0 {
+                break;
+            }
+            if pid == self.child.pid {
+                self._status = Option::some(status);
+            }
+        }
+    }
+
+    fn _check_limits(self: &mut Supervisor, usage: &Usage) {
+        if self._status.is_some() || self._reason != Reason::None {
+            return;
+        }
+        if usage.memory > self.limits.memory {
+            self._reason = Reason::Memory;
+        } else if usage.cpu_micros as f64 / 1000000.0 > self.limits.cpu_seconds {
+            self._reason = Reason::CpuTime;
+        } else if self._last_input.elapsed().total_secs() > self.limits.seconds
+            || self._started.elapsed().total_secs() > self.limits.max_seconds {
+            self._reason = Reason::Time;
+        }
+    }
+}

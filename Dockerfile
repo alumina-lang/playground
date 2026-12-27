@@ -1,0 +1,96 @@
+# syntax=docker/dockerfile:1
+
+# ---------------------------------------------------------------------------------------------
+# toolchain: all that it takes to build the playground (and to develop it, see compose.yaml)
+# ---------------------------------------------------------------------------------------------
+FROM ubuntu:24.04 AS toolchain
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl gnupg git make gcc g++ libc6-dev python3 strace gdb \
+        libzstd-dev zlib1g-dev libcurl4-openssl-dev && \
+    mkdir -p /etc/apt/keyrings && \
+    curl --proto '=https' -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /etc/apt/keyrings/llvm.gpg && \
+    echo "deb [signed-by=/etc/apt/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" > /etc/apt/sources.list.d/llvm.list && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends llvm-22-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY scripts/fetch.sh scripts/versions.env /opt/scripts/
+RUN set -eu; . /opt/scripts/versions.env; fetch=/opt/scripts/fetch.sh; cd /tmp; \
+    case $(uname -m) in \
+    x86_64) \
+        aluminac=d37c4ef1aac215b939053b07096b7770423cf93bcfd42876d16204e3331d4810 \
+        cli=x64 cli_sum=d38d9a22ef398489e1eb291b2dea41467487020fe8280c2311dbbad9ba663a34 \
+        wasi=x86_64 wasi_sum=b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4 ;; \
+    aarch64) \
+        aluminac=ba9e341644935d6807243ee4be46f37e32be4cca586d664b86eebd22b4ac8cf0 \
+        cli=arm64 cli_sum=519e8648004a725a3bb566bdb3f3134946df4c9d7fcda6be5cf67d237d2b0921 \
+        wasi=arm64 wasi_sum=f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971 ;; \
+    esac; \
+    $fetch "$ALUMINA_REPO/releases/download/v$ALUMINAC_BOOTSTRAP/aluminac-$ALUMINAC_BOOTSTRAP-$(uname -m)-linux.tar.gz" $aluminac aluminac.tar.gz; \
+    mkdir -p /opt/aluminac-bootstrap && tar -xzf aluminac.tar.gz -C /opt/aluminac-bootstrap --strip-components=1; \
+    $fetch "https://github.com/tree-sitter/tree-sitter/releases/download/v$TREE_SITTER_VERSION/tree-sitter-linux-$cli.gz" $cli_sum tree-sitter.gz; \
+    gunzip -c tree-sitter.gz > /usr/local/bin/tree-sitter && chmod +x /usr/local/bin/tree-sitter; \
+    $fetch "https://github.com/tree-sitter/tree-sitter/archive/refs/tags/v$TREE_SITTER_VERSION.tar.gz" \
+        8e012493b2103e0471d3aba8048b73bc1a3138132974e2fd8bfb89a63e62f478 tree-sitter.tar.gz; \
+    mkdir -p /opt/tree-sitter && tar -xzf tree-sitter.tar.gz -C /opt/tree-sitter --strip-components=1; \
+    make -C /opt/tree-sitter -j8 >/dev/null && make -C /opt/tree-sitter install >/dev/null && ldconfig; \
+    $fetch "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$WASI_SDK_VERSION/wasi-sdk-$WASI_SDK_VERSION.0-$wasi-linux.tar.gz" $wasi_sum wasi-sdk.tar.gz; \
+    mkdir -p /opt/wasi-sdk && tar -xzf wasi-sdk.tar.gz -C /opt/wasi-sdk --strip-components=1; \
+    rm -rf /tmp/*
+
+ENV LLVM_CONFIG=/usr/bin/llvm-config-22 TREE_SITTER_JS_RUNTIME=native WASI_SDK=/opt/wasi-sdk TREE_SITTER=/opt/tree-sitter
+WORKDIR /src
+
+# ---------------------------------------------------------------------------------------------
+# alumina: aluminac with our patches, installed into /opt/alumina
+# ---------------------------------------------------------------------------------------------
+FROM toolchain AS alumina
+
+COPY scripts /src/scripts
+COPY patches /src/patches
+RUN scripts/alumina.sh /src/alumina && \
+    scripts/build-aluminac.sh /src/alumina /build/alumina && \
+    make -C alumina -o /build/alumina/release/aluminac RELEASE=1 BUILD_ROOT=/build/alumina PREFIX=/opt/alumina install
+
+# ---------------------------------------------------------------------------------------------
+# build: our own programs
+# ---------------------------------------------------------------------------------------------
+FROM alumina AS build
+
+COPY . /src
+RUN make BUILD=/build all test
+
+# ---------------------------------------------------------------------------------------------
+# runner: compiles and runs programs. All that is in here can be seen by them.
+# ---------------------------------------------------------------------------------------------
+FROM ubuntu:24.04 AS runner-base
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl gnupg gcc libc6-dev procps tree && \
+    mkdir -p /etc/apt/keyrings && \
+    curl --proto '=https' -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /etc/apt/keyrings/llvm.gpg && \
+    echo "deb [signed-by=/etc/apt/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" > /etc/apt/sources.list.d/llvm.list && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends libllvm22 && \
+    apt-get purge -y curl gnupg ca-certificates && \
+    apt-get autoremove -y && \
+    rm -rf /var/lib/apt/lists/* /etc/apt/keyrings /etc/apt/sources.list.d/llvm.list && \
+    # Nothing in here needs to be anybody else. (It could not anyway.)
+    find / -xdev -perm /6000 -type f -exec chmod a-s {} + && \
+    # An uncommon user ID: the kernel counts some things per user, across containers.
+    echo 'alumina:x:47631:47631:Alumina:/work:/bin/sh' >> /etc/passwd && \
+    echo 'alumina:x:47631:' >> /etc/group && \
+    mkdir /work && chown 47631:47631 /work
+
+USER 47631:47631
+WORKDIR /work
+ENV ALUMINA_SYSROOT=/usr/local/share/alumina PLAYGROUND_ALUMINAC=/usr/local/bin/aluminac
+EXPOSE 7000
+ENTRYPOINT ["/usr/local/bin/playground", "runner"]
+
+FROM runner-base AS runner
+COPY --from=alumina /opt/alumina /usr/local
+COPY --from=build /build/playground /usr/local/bin/playground

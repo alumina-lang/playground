@@ -1,0 +1,213 @@
+//! How the web server and a runner talk to each other
+//!
+//! Each run is a TCP connection to a runner, with messages in both directions: JSON (the same
+//! that the browser sends and gets), or bytes that go to or come from the terminal. Before each
+//! message are its kind and length:
+//!
+//! | 1 byte     | 4 bytes, big endian | ... |
+//! |------------|---------------------|-----|
+//! | `J` or `D` | length              |     |
+
+use std::io::{Error, Result};
+use std::string::StringBuf;
+
+/// The longest message that either side accepts
+const MAX_MESSAGE: usize = 8 << 20;
+
+enum Kind {
+    Json = 'J',
+    Data = 'D',
+}
+
+struct Message {
+    kind: Kind,
+    /// Valid until something else is received
+    payload: &[u8],
+}
+
+const _HEADER: usize = 5;
+
+fn append(buf: &mut StringBuf, kind: Kind, payload: &[u8]) {
+    let len = payload.len() as u32;
+    buf.push(kind as u8);
+    buf.push((len >> 24) as u8);
+    buf.push((len >> 16) as u8);
+    buf.push((len >> 8) as u8);
+    buf.push(len as u8);
+    buf.extend_from_slice(payload);
+}
+
+/// One side of a connection that does not block
+struct Channel {
+    fd: libc::c_int,
+    /// The other side is gone.
+    closed: bool,
+    _out: StringBuf,
+    _sent: usize,
+    _in: StringBuf,
+    _taken: usize,
+}
+
+impl Channel {
+    fn new(fd: libc::c_int) -> Channel {
+        libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK);
+        Channel {
+            fd: fd,
+            closed: false,
+            _out: StringBuf::new(),
+            _sent: 0,
+            _in: StringBuf::new(),
+            _taken: 0,
+        }
+    }
+
+    /// Bytes that wait to be sent
+    fn pending(self: &Channel) -> usize {
+        self._out.len() - self._sent
+    }
+
+    fn send(self: &mut Channel, kind: Kind, payload: &[u8]) {
+        if !self.closed {
+            append(&self._out, kind, payload);
+            self.flush();
+        }
+    }
+
+    /// Send as much as is possible now.
+    fn flush(self: &mut Channel) {
+        while self.pending() > 0 && !self.closed {
+            let rest = self._out[self._sent..];
+            let n = libc::send(self.fd, rest.as_ptr() as &void, rest.len(), libc::MSG_NOSIGNAL);
+            if n < 0 {
+                self._on_error();
+                break;
+            }
+            self._sent += n as usize;
+        }
+        if self.pending() == 0 {
+            self._out.clear();
+            self._sent = 0;
+        }
+    }
+
+    /// Receive what there is now, up to a limit. [next] then has the messages.
+    fn receive(self: &mut Channel) {
+        self._in.as_slice_mut();
+        if self._taken > 0 {
+            let rest = self._in.len() - self._taken;
+            for i in 0usize..rest {
+                self._in[i] = self._in[self._taken + i];
+            }
+            self._in.truncate(rest);
+            self._taken = 0;
+        }
+
+        let buf: [u8; 16384];
+        while self._in.len() < MAX_MESSAGE + _HEADER {
+            let n = libc::recv(self.fd, &buf[0] as &mut void, buf.len(), 0);
+            if n == 0 {
+                self.closed = true;
+            } else if n < 0 {
+                self._on_error();
+            } else {
+                self._in.extend_from_slice(buf[..n as usize]);
+            }
+            if n < buf.len() as isize {
+                break;
+            }
+        }
+    }
+
+    /// The next complete message, if there is one.
+    fn next(self: &mut Channel) -> Option<Message> {
+        let bytes = self._in[self._taken..];
+        if bytes.len() < _HEADER {
+            return Option::none();
+        }
+        let len = (bytes[1] as usize << 24) | (bytes[2] as usize << 16) | (bytes[3] as usize << 8) | bytes[4] as usize;
+        let is_known = bytes[0] == Kind::Json as u8 || bytes[0] == Kind::Data as u8;
+        if len > MAX_MESSAGE || !is_known {
+            self.closed = true;
+            return Option::none();
+        }
+        if bytes.len() < _HEADER + len {
+            return Option::none();
+        }
+        self._taken += _HEADER + len;
+        Option::some(Message {
+            kind: if bytes[0] == Kind::Json as u8 { Kind::Json } else { Kind::Data },
+            payload: bytes[_HEADER.._HEADER + len],
+        })
+    }
+
+    /// Wait until all is sent, or this many milliseconds.
+    fn drain(self: &mut Channel, timeout: i32) {
+        self.flush();
+        while self.pending() > 0 && !self.closed {
+            let poll = libc::pollfd { fd: self.fd, events: libc::POLLOUT, revents: 0 };
+            if libc::poll(&poll, 1, timeout) != 1 {
+                break;
+            }
+            self.flush();
+        }
+    }
+
+    fn _on_error(self: &mut Channel) {
+        let errno = Error::from_errno().as_errno();
+        if errno != Option::some(libc::EAGAIN) && errno != Option::some(libc::EINTR) {
+            self.closed = true;
+        }
+    }
+
+    /// @ std::mem::Freeable::free
+    fn free(self: &mut Channel) {
+        libc::close(self.fd);
+        self._in.free();
+        self._out.free();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn pair() -> (Channel, Channel) {
+        let fds: [libc::c_int; 2];
+        assert_eq!(libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, &fds[0]), 0);
+        (Channel::new(fds[0]), Channel::new(fds[1]))
+    }
+
+    #[test]
+    fn test_messages() {
+        let (a, b) = pair();
+        defer a.free();
+        defer b.free();
+
+        a.send(Kind::Json, "{}");
+        a.send(Kind::Data, "");
+        a.send(Kind::Data, "hello");
+        b.receive();
+        let message = b.next().unwrap();
+        assert!(message.kind == Kind::Json);
+        assert_eq!(message.payload, "{}");
+        assert_eq!(b.next().unwrap().payload, "");
+        assert_eq!(b.next().unwrap().payload, "hello");
+        assert!(b.next().is_none());
+        assert!(!b.closed);
+    }
+
+    #[test]
+    fn test_partial_and_invalid() {
+        let (a, b) = pair();
+        defer a.free();
+        defer b.free();
+
+        libc::write(a.fd, "D\0\0\0\x03ab".as_ptr() as &void, 7);
+        b.receive();
+        assert!(b.next().is_none());
+        libc::write(a.fd, "cX\0\0\0\0".as_ptr() as &void, 6);
+        b.receive();
+        assert_eq!(b.next().unwrap().payload, "abc");
+        assert!(!b.closed);
+        assert!(b.next().is_none());
+        assert!(b.closed);
+    }
+}
