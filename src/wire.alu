@@ -73,6 +73,14 @@ impl Channel {
         }
     }
 
+    /// Send messages that [append] was used for.
+    fn send_encoded(self: &mut Channel, messages: &[u8]) {
+        if !self.closed {
+            self._out.extend_from_slice(messages);
+            self.flush();
+        }
+    }
+
     /// Send as much as is possible now.
     fn flush(self: &mut Channel) {
         while self.pending() > 0 && !self.closed {

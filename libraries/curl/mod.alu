@@ -1,0 +1,173 @@
+#![docs(no_index)]
+
+//! HTTP requests with libcurl
+//!
+//! These are bindings to the parts of [libcurl](https://curl.se/libcurl/) that a simple client
+//! needs. Programs have to be linked with it (`--link-args -lcurl`).
+//!
+//! ```rust,ignore
+//! let request = curl::Request::new("PUT", "https://example.com/file");
+//! defer request.free();
+//! request.header("Content-Type", "text/plain");
+//! request.body("Hello!");
+//!
+//! let response = request.send()?;
+//! defer response.free();
+//! println!("{} {}", response.status, response.body);
+//! ```
+
+use std::ffi::CString;
+use std::string::StringBuf;
+use std::fmt::format;
+
+// (The names are those of libcurl.)
+extern "C" fn curl_global_init(flags: libc::c_long) -> libc::c_int;
+extern "C" fn curl_easy_init() -> &mut void;
+extern "C" fn curl_easy_setopt(handle: &mut void, option: libc::c_int, ...) -> libc::c_int;
+extern "C" fn curl_easy_getinfo(handle: &mut void, info: libc::c_int, ...) -> libc::c_int;
+extern "C" fn curl_easy_perform(handle: &mut void) -> libc::c_int;
+extern "C" fn curl_easy_cleanup(handle: &mut void);
+extern "C" fn curl_easy_strerror(code: libc::c_int) -> &libc::c_char;
+extern "C" fn curl_slist_append(list: &mut void, text: &libc::c_char) -> &mut void;
+extern "C" fn curl_slist_free_all(list: &mut void);
+
+const _GLOBAL_DEFAULT: libc::c_long = 3;
+
+const _OPT_WRITEDATA: libc::c_int = 10001;
+const _OPT_URL: libc::c_int = 10002;
+const _OPT_POSTFIELDS: libc::c_int = 10015;
+const _OPT_HTTPHEADER: libc::c_int = 10023;
+const _OPT_CUSTOMREQUEST: libc::c_int = 10036;
+const _OPT_NOBODY: libc::c_int = 44;
+const _OPT_NOSIGNAL: libc::c_int = 99;
+const _OPT_WRITEFUNCTION: libc::c_int = 20011;
+const _OPT_POSTFIELDSIZE_LARGE: libc::c_int = 30120;
+const _OPT_TIMEOUT_MS: libc::c_int = 155;
+const _OPT_CONNECTTIMEOUT_MS: libc::c_int = 156;
+const _OPT_PROTOCOLS_STR: libc::c_int = 10318;
+const _INFO_RESPONSE_CODE: libc::c_int = 0x200002;
+
+/// An error from libcurl, such as when a host cannot be reached
+struct Error {
+    code: i32,
+}
+
+impl Error {
+    use std::fmt::{Formatter, write};
+
+    /// @ std::fmt::Formattable::fmt
+    fn fmt<F: Formatter<F>>(self: &Error, f: &mut F) -> std::fmt::Result {
+        write!(f, "{}", CString::from_raw(curl_easy_strerror(self.code)).as_slice())
+    }
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+/// Prepare libcurl. This has to be called once, before there are other threads.
+fn init() {
+    curl_global_init(_GLOBAL_DEFAULT);
+}
+
+struct Response {
+    status: i32,
+    body: StringBuf,
+}
+
+impl Response {
+    /// @ std::mem::Freeable::free
+    fn free(self: &mut Response) {
+        self.body.free();
+    }
+}
+
+struct Request {
+    _handle: &mut void,
+    _headers: &mut void,
+    /// Limits how much of a response is kept, in bytes. More is an error.
+    max_response: usize,
+}
+
+struct _Sink {
+    body: StringBuf,
+    limit: usize,
+}
+
+extern "C" fn _write(data: &u8, size: libc::size_t, count: libc::size_t, sink: &mut _Sink) -> libc::size_t {
+    let len = size * count;
+    if sink.body.len() + len > sink.limit {
+        return 0;
+    }
+    sink.body.extend_from_slice(std::mem::slice::from_raw(data, len));
+    len
+}
+
+impl Request {
+    /// A request that takes no longer than 10 seconds. Only HTTP and HTTPS are possible, and
+    /// redirects are not followed.
+    fn new(method: &[u8], url: &[u8]) -> Request {
+        let handle = curl_easy_init();
+        assert!(handle != null);
+        let request = Request { _handle: handle, _headers: null, max_response: 16 << 20 };
+
+        let c_url = CString::from_slice(url);
+        defer c_url.free();
+        let c_method = CString::from_slice(method);
+        defer c_method.free();
+
+        curl_easy_setopt(handle, _OPT_URL, c_url.ptr);
+        curl_easy_setopt(handle, _OPT_CUSTOMREQUEST, c_method.ptr);
+        curl_easy_setopt(handle, _OPT_PROTOCOLS_STR, "http,https\0".as_ptr());
+        // (Signals and threads do not mix.)
+        curl_easy_setopt(handle, _OPT_NOSIGNAL, 1 as libc::c_long);
+        if method == "HEAD" {
+            curl_easy_setopt(handle, _OPT_NOBODY, 1 as libc::c_long);
+        }
+        request.timeout(10.0);
+        // No waiting for `100 Continue`
+        request.header("Expect", "");
+        request
+    }
+
+    fn timeout(self: &mut Request, seconds: f64) {
+        curl_easy_setopt(self._handle, _OPT_TIMEOUT_MS, (seconds * 1000.0) as libc::c_long);
+        curl_easy_setopt(self._handle, _OPT_CONNECTTIMEOUT_MS, (seconds * 500.0) as libc::c_long);
+    }
+
+    /// Add a header, or remove one that is there by default if the value is empty.
+    fn header(self: &mut Request, name: &[u8], value: &[u8]) {
+        let text = format!("{}:{}{}\0", name, if value.len() > 0 { " " } else { "" }, value).unwrap();
+        defer text.free();
+        self._headers = curl_slist_append(self._headers, text[..].as_ptr());
+    }
+
+    /// Set the body. It is not copied, so it has to be there until the request was sent.
+    fn body(self: &mut Request, body: &[u8]) {
+        curl_easy_setopt(self._handle, _OPT_POSTFIELDSIZE_LARGE, body.len() as i64);
+        curl_easy_setopt(self._handle, _OPT_POSTFIELDS, body.as_ptr());
+        self.header("Content-Type", "");
+    }
+
+    /// Send the request, and wait for the response. Any status code is a success.
+    fn send(self: &mut Request) -> Result<Response> {
+        let write: fn(&u8, libc::size_t, libc::size_t, &mut _Sink) -> libc::size_t = _write;
+        let sink = _Sink { body: StringBuf::new(), limit: self.max_response };
+        curl_easy_setopt(self._handle, _OPT_HTTPHEADER, self._headers);
+        curl_easy_setopt(self._handle, _OPT_WRITEFUNCTION, write);
+        curl_easy_setopt(self._handle, _OPT_WRITEDATA, &sink);
+
+        let code = curl_easy_perform(self._handle);
+        if code != 0 {
+            sink.body.free();
+            return Result::err(Error { code: code });
+        }
+        let status: libc::c_long = 0;
+        curl_easy_getinfo(self._handle, _INFO_RESPONSE_CODE, &status);
+        Result::ok(Response { status: status as i32, body: sink.body })
+    }
+
+    /// @ std::mem::Freeable::free
+    fn free(self: &mut Request) {
+        curl_easy_cleanup(self._handle);
+        curl_slist_free_all(self._headers);
+    }
+}

@@ -1,0 +1,174 @@
+//! How often somebody can do something
+
+use std::collections::HashMap;
+use std::string::{StringBuf, split, contains};
+use std::sync::Mutex;
+use std::time::Instant;
+
+struct _Bucket {
+    tokens: f64,
+    updated: Instant,
+}
+
+/// Everybody has a bucket of tokens that is refilled slowly, and each action takes one of them.
+struct Limiter {
+    /// The size of a bucket
+    burst: f64,
+    per_second: f64,
+    _lock: Mutex,
+    _buckets: HashMap<StringBuf, _Bucket>,
+}
+
+impl Limiter {
+    fn new(burst: f64, per_minute: f64) -> Limiter {
+        Limiter { burst: burst, per_second: per_minute / 60.0, _lock: Mutex::new(), _buckets: HashMap::new() }
+    }
+
+    /// Take a token of `who`. Returns false if there is none.
+    fn take(self: &mut Limiter, who: &[u8]) -> bool {
+        self._lock.lock();
+        defer self._lock.unlock();
+
+        let now = Instant::now();
+        if self._buckets.len() > 20000 {
+            self._forget_full(&now);
+        }
+
+        let bucket = self._buckets.get_borrowed_mut(who);
+        if bucket.is_none() {
+            let _ = self._buckets.insert(
+                StringBuf::from_slice(who),
+                _Bucket { tokens: self.burst - 1.0, updated: now }
+            );
+            return true;
+        }
+        let bucket = bucket.unwrap();
+        bucket.tokens = self._refilled(bucket, &now);
+        bucket.updated = now;
+        if bucket.tokens < 1.0 {
+            return false;
+        }
+        bucket.tokens -= 1.0;
+        true
+    }
+
+    fn _refilled(self: &Limiter, bucket: &_Bucket, now: &Instant) -> f64 {
+        let tokens = bucket.tokens + now.duration_since(&bucket.updated).total_secs() * self.per_second;
+        if tokens > self.burst { self.burst } else { tokens }
+    }
+
+    /// A full bucket is the same as none.
+    fn _forget_full(self: &mut Limiter, now: &Instant) {
+        let rest: HashMap<StringBuf, _Bucket> = HashMap::new();
+        for (who, bucket) in self._buckets {
+            if self._refilled(&bucket, now) < self.burst {
+                let _ = rest.insert(StringBuf::from_slice(who[..]), bucket);
+            }
+        }
+        self._buckets.free();
+        self._buckets = rest;
+    }
+}
+
+/// How many things somebody can do at the same time
+struct Slots {
+    max: i32,
+    _lock: Mutex,
+    _used: HashMap<StringBuf, i32>,
+}
+
+impl Slots {
+    fn new(max: i32) -> Slots {
+        Slots { max: max, _lock: Mutex::new(), _used: HashMap::new() }
+    }
+
+    /// Returns whether there was a free one. If so, it has to be given back.
+    fn take(self: &mut Slots, who: &[u8]) -> bool {
+        self._lock.lock();
+        defer self._lock.unlock();
+        let used = self._used.get_borrowed_mut(who);
+        if used.is_none() {
+            let _ = self._used.insert(StringBuf::from_slice(who), 1);
+            return true;
+        }
+        if *used.unwrap() >= self.max {
+            return false;
+        }
+        *used.unwrap() += 1;
+        true
+    }
+
+    fn any_taken(self: &mut Slots) -> bool {
+        self._lock.lock();
+        defer self._lock.unlock();
+        self._used.len() > 0
+    }
+
+    fn give_back(self: &mut Slots, who: &[u8]) {
+        self._lock.lock();
+        defer self._lock.unlock();
+        let used = self._used.get_borrowed_mut(who).unwrap();
+        *used -= 1;
+        if *used == 0 {
+            let key = StringBuf::from_slice(who);
+            let _ = self._used.remove(&key);
+            key.free();
+        }
+    }
+}
+
+/// What stands for a client: its IPv4 address, or the network of its IPv6 address, as anybody has
+/// lots of those.
+///
+/// To be freed by the caller.
+fn client_key(address: &[u8]) -> StringBuf {
+    if !address.contains(":") {
+        return StringBuf::from_slice(address);
+    }
+    let key = StringBuf::new();
+    for (i, part) in address.split(":").enumerate() {
+        // (With `::` this early, it is an address without much in it.)
+        if i == 4 || (i > 0 && part.len() == 0) {
+            break;
+        }
+        key.extend_from_slice(part);
+        key.push(':');
+    }
+    key
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_limiter() {
+        let limiter = Limiter::new(2.0, 60000.0);
+        assert!(limiter.take("a"));
+        assert!(limiter.take("a"));
+        let refused = !limiter.take("a");
+        assert!(limiter.take("b"));
+        assert!(refused);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(limiter.take("a"));
+    }
+
+    #[test]
+    fn test_slots() {
+        let slots = Slots::new(2);
+        assert!(slots.take("a"));
+        assert!(slots.take("a"));
+        assert!(!slots.take("a"));
+        assert!(slots.take("b"));
+        slots.give_back("a");
+        assert!(slots.take("a"));
+        slots.give_back("b");
+        assert_eq!(slots._used.len(), 1);
+    }
+
+    #[test]
+    fn test_client_key() {
+        assert_eq!(client_key("1.2.3.4").as_slice(), "1.2.3.4");
+        assert_eq!(client_key("2001:db8:1:2:3:4:5:6").as_slice(), "2001:db8:1:2:");
+        assert_eq!(client_key("2001:db8::1").as_slice(), "2001:db8:");
+        assert_eq!(client_key("::1").as_slice(), ":");
+    }
+}

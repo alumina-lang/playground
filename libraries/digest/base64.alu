@@ -1,0 +1,93 @@
+//! Base64 (RFC 4648), with padding
+
+use std::string::StringBuf;
+
+const _ALPHABET: &[u8] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn encode(bytes: &[u8]) -> StringBuf {
+    let result = StringBuf::with_capacity((bytes.len() + 2) / 3 * 4);
+    let i = 0usize;
+    while i < bytes.len() {
+        let n = bytes.len() - i;
+        let group = (bytes[i] as u32 << 16)
+            | (if n > 1 { bytes[i + 1] as u32 << 8 } else { 0u32 })
+            | (if n > 2 { bytes[i + 2] as u32 } else { 0u32 });
+        result.push(_ALPHABET[(group >> 18) as usize]);
+        result.push(_ALPHABET[(group >> 12 & 63) as usize]);
+        result.push(if n > 1 { _ALPHABET[(group >> 6 & 63) as usize] } else { '=' });
+        result.push(if n > 2 { _ALPHABET[(group & 63) as usize] } else { '=' });
+        i += 3;
+    }
+    result
+}
+
+/// The bytes that `text` stands for, or none if it is not valid.
+fn decode(text: &[u8]) -> Option<StringBuf> {
+    if text.len() % 4 != 0 {
+        return Option::none();
+    }
+    while text.len() > 0 && text[text.len() - 1] == '=' {
+        text = text[..text.len() - 1];
+    }
+
+    let result = StringBuf::with_capacity(text.len() / 4 * 3 + 3);
+    let bits = 0u32;
+    let count = 0u32;
+    for c in text {
+        let value = _value(c);
+        if value < 0 {
+            result.free();
+            return Option::none();
+        }
+        bits = (bits << 6) | value as u32;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            result.push((bits >> count) as u8);
+            bits &= (1u32 << count) - 1;
+        }
+    }
+    // (What is left over has to be zero.)
+    if count >= 6 || bits != 0 {
+        result.free();
+        return Option::none();
+    }
+    Option::some(result)
+}
+
+fn _value(c: u8) -> i32 {
+    if c >= 'A' && c <= 'Z' {
+        (c - 'A') as i32
+    } else if c >= 'a' && c <= 'z' {
+        (c - 'a') as i32 + 26
+    } else if c >= '0' && c <= '9' {
+        (c - '0') as i32 + 52
+    } else if c == '+' {
+        62
+    } else if c == '/' {
+        63
+    } else {
+        -1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_both_ways() {
+        for (text, encoded) in [
+            ("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")
+        ] {
+            assert_eq!(encode(text).as_slice(), encoded);
+            assert_eq!(decode(encoded).unwrap().as_slice(), text);
+        }
+    }
+
+    #[test]
+    fn test_invalid() {
+        for text in ["Z", "Zg=", "Zh==", "Zm9v!mFy", "=Zg="] {
+            assert!(decode(text).is_none());
+        }
+    }
+}

@@ -1,0 +1,130 @@
+//! What can be asked of a runner
+//!
+//! This is what anybody can send, and what a share has. All of it is checked here, so that whatever
+//! else is in a request does not get any further.
+
+use std::string::StringBuf;
+use std::fmt::format;
+use json::JsonValue;
+use json::builder::{object, into};
+use runner::{string_field, bool_field, number_field};
+use digest::sha256::{Sha256, hmac};
+
+const MAX_SOURCE: usize = 128 * 1024;
+const MAX_ARGS: usize = 32;
+const MAX_ARG_LENGTH: usize = 1024;
+
+/// The parts of a job that decide what comes out of it, as JSON
+///
+/// None if something about it is wrong. To be freed by the caller.
+fn canonical(request: &JsonValue) -> Option<JsonValue> {
+    let source = string_field(request, "source", "");
+    let action = string_field(request, "action", "run");
+    let opt = string_field(request, "opt", "0");
+    if source.len() > MAX_SOURCE
+        || !_is_one_of(action, &["run", "test", "check", "asm", "llvm-ir"])
+        || !_is_one_of(opt, &["0", "1", "2", "3", "s"]) {
+        return Option::none();
+    }
+
+    let args: std::collections::Vector<JsonValue> = std::collections::Vector::new();
+    let given = runner::field(request, "args");
+    if given.is_some() && given.unwrap().as_array().is_some() {
+        for arg in given.unwrap().as_array().unwrap() {
+            let arg = arg.as_string();
+            if arg.is_none() || arg.unwrap().len() > MAX_ARG_LENGTH || args.len() >= MAX_ARGS {
+                JsonValue::array(args).free();
+                return Option::none();
+            }
+            args.push(JsonValue::string(StringBuf::from_slice(arg.unwrap()[..])));
+        }
+    }
+
+    Option::some(object!(
+        ("source", source),
+        ("action", action),
+        ("opt", opt),
+        ("debug", bool_field(request, "debug", true)),
+        ("args", JsonValue::array(args)),
+    ))
+}
+
+fn _is_one_of(text: &[u8], options: &[&[u8]]) -> bool {
+    options.iter().any(|=text, option: &[u8]| -> bool { option == text })
+}
+
+/// What a run has resulted in, and that it was really so
+///
+/// Whoever shares a program can also share what it did. The server does not remember that, but it
+/// has signed it, so nobody can make something up.
+struct Transcript {
+    /// The event that has what the compiler said
+    compiled: StringBuf,
+    /// The event that has how the program ended
+    exited: StringBuf,
+    output: StringBuf,
+}
+
+impl Transcript {
+    fn new() -> Transcript {
+        Transcript { compiled: StringBuf::new(), exited: StringBuf::new(), output: StringBuf::new() }
+    }
+
+    /// The signature of this and of the job that it belongs to, to be freed by the caller
+    fn sign(self: &Transcript, job: &JsonValue, secret: &[u8]) -> StringBuf {
+        let hash = Sha256::new();
+        // (The order of what is in a JSON object can be different each time.)
+        let args = format!("{}", runner::field(job, "args").unwrap()).unwrap();
+        defer args.free();
+        for part in [
+            string_field(job, "source", ""), string_field(job, "action", ""), string_field(job, "opt", ""),
+            if bool_field(job, "debug", true) { "debug" as &[u8] } else { "" as &[u8] }, args[..],
+            self.compiled[..], self.exited[..], self.output[..]
+        ] {
+            // With the length, no two different transcripts look the same.
+            let len = part.len() as u64;
+            hash.update(std::mem::slice::from_raw(&len as &u8, 8));
+            hash.update(part);
+        }
+        digest::hex(&hmac(secret, &hash.finish()))
+    }
+
+    /// @ std::mem::Freeable::free
+    fn free(self: &mut Transcript) {
+        self.compiled.free();
+        self.exited.free();
+        self.output.free();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn parse(text: &[u8]) -> Option<JsonValue> {
+        canonical(&JsonValue::parse(text).unwrap())
+    }
+
+    #[test]
+    fn test_canonical() {
+        let job = parse("{\"source\":\"fn main() {}\",\"opt\":\"2\",\"args\":[\"a\"],\"extra\":1}").unwrap();
+        assert_eq!(string_field(&job, "source", ""), "fn main() {}");
+        assert_eq!(string_field(&job, "action", ""), "run");
+        assert_eq!(string_field(&job, "opt", ""), "2");
+        assert!(runner::field(&job, "extra").is_none());
+        assert!(parse("{\"action\":\"rm\"}").is_none());
+        assert!(parse("{\"opt\":\"2 -o /x\"}").is_none());
+        assert!(parse("{\"args\":[1]}").is_none());
+    }
+
+    #[test]
+    fn test_sign() {
+        let job = parse("{\"source\":\"a\"}").unwrap();
+        let transcript = Transcript::new();
+        transcript.output.extend_from_slice("hello");
+        let signature = transcript.sign(&job, "secret");
+        assert_eq!(signature, transcript.sign(&parse("{\"source\":\"a\"}").unwrap(), "secret"));
+        assert_ne!(signature, transcript.sign(&job, "other"));
+        assert_ne!(signature, transcript.sign(&parse("{\"source\":\"b\"}").unwrap(), "secret"));
+        transcript.output.push('!');
+        assert_ne!(signature, transcript.sign(&job, "secret"));
+    }
+}

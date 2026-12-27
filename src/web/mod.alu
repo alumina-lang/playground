@@ -1,0 +1,479 @@
+//! What browsers talk to: the page itself, running programs, and sharing them
+//!
+//! This part never touches a program other than as text. It has the credentials for the storage of
+//! shares, which is why it is not the part that runs anything.
+//!
+//! | | |
+//! |-|-|
+//! | `GET /`, `GET /s/<id>` | the page |
+//! | `GET /api/run` | run a program, over WebSocket (see [session]) |
+//! | `POST /api/run` | run a program without interaction, for scripts |
+//! | `POST /api/shares` | make a link |
+//! | `GET /api/shares/<id>` | what is behind a link |
+//! | `GET /api/config` | what this playground can do |
+//! | `GET /healthz` | whether the server is alive |
+
+use std::string::{StringBuf, starts_with, split, trim, trim_prefix, rsplit_once, split_once};
+use std::fmt::format;
+use std::time::Instant;
+use std::collections::Vector;
+use json::JsonValue;
+use json::builder::object;
+use http::{Request, Connection};
+use http::websocket;
+use web::assets::Assets;
+use web::jobs::Transcript;
+use web::limiter::{Limiter, Slots, client_key};
+use web::runners::Runners;
+use web::session::Session;
+use web::shares::Store;
+use runner::{string_field, field};
+
+const JSON: &[u8] = "application/json";
+
+/// The longest output that is kept with a share, in bytes
+const MAX_SHARED_OUTPUT: usize = 256 * 1024;
+
+const CONTENT_SECURITY_POLICY: &[u8] = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+struct Web {
+    assets: Assets,
+    runners: Runners,
+    store: Option<Store>,
+    run_limiter: Limiter,
+    share_limiter: Limiter,
+    slots: Slots,
+    /// Signs what programs have done
+    secret: &[u8],
+    /// How many proxies there are in front of this server, each of which has added the address that
+    /// it was contacted from to `X-Forwarded-For`
+    proxies: usize,
+    version: &[u8],
+}
+
+/// The entry point of `playground web`
+fn serve() {
+    libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    curl::init();
+
+    let port = config::number("PLAYGROUND_PORT", 8080u16);
+    let assets = Assets::load(config::string("PLAYGROUND_ASSETS", "web/dist"));
+    if assets.is_err() {
+        eprintln!("web: the page could not be loaded (PLAYGROUND_ASSETS): {}", assets.unwrap_err());
+        std::process::exit(1);
+    }
+    let web = Web {
+        assets: assets.unwrap(),
+        runners: Runners::new(
+            config::string("PLAYGROUND_RUNNER_HOST", "localhost"),
+            config::number("PLAYGROUND_RUNNER_PORT", 7000u16),
+            config::number("PLAYGROUND_MAX_WAITING", 64usize)
+        ),
+        store: Store::from_environment(),
+        run_limiter: Limiter::new(20.0, config::number("PLAYGROUND_RUNS_PER_MINUTE", 30u32) as f64),
+        share_limiter: Limiter::new(10.0, config::number("PLAYGROUND_SHARES_PER_MINUTE", 6u32) as f64),
+        slots: Slots::new(config::number("PLAYGROUND_RUNS_PER_CLIENT", 4i32)),
+        secret: _secret(),
+        proxies: config::number("PLAYGROUND_PROXIES", 0usize),
+        version: config::string("PLAYGROUND_VERSION", "dev"),
+    };
+
+    let listener = http::server::listen(port);
+    if listener.is_err() {
+        eprintln!("web: port {}: {}", port, listener.unwrap_err());
+        std::process::exit(1);
+    }
+    let listener = listener.unwrap();
+    println!("web: listening on port {}", port);
+    _stop_on_signal(listener);
+    http::server::serve(listener, http::server::Settings::default(), |&web, request: &Request, connection: &mut Connection| {
+        web.handle(request, connection);
+    });
+
+    // Let the programs that are running come to an end.
+    println!("web: stopping");
+    let started = Instant::now();
+    while web.slots.any_taken() && started.elapsed().total_secs() < 25.0 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+static _listener: libc::c_int = -1;
+
+/// End [http::server::serve] when the process is asked to end.
+fn _stop_on_signal(listener: libc::c_int) {
+    _listener = listener;
+    let handler: fn(libc::c_int) = _on_signal;
+    libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
+    libc::signal(libc::SIGINT, handler as libc::sighandler_t);
+}
+
+extern "C" fn _on_signal(_signal: libc::c_int) {
+    libc::shutdown(_listener, libc::SHUT_RDWR);
+}
+
+fn _secret() -> &[u8] {
+    let secret = config::string("PLAYGROUND_SECRET", "");
+    if secret.len() > 0 {
+        return secret;
+    }
+    // Good enough for a single server: results cannot be shared any more after a restart.
+    let bytes: [u8; 32];
+    assert_eq!(libc::getentropy(&bytes[0] as &mut void, 32), 0);
+    let text = digest::hex(&bytes);
+    text[..]
+}
+
+impl Web {
+    fn handle(self: &mut Web, request: &Request, connection: &mut Connection) {
+        connection.set_header("X-Content-Type-Options", "nosniff");
+        connection.set_header("Referrer-Policy", "strict-origin-when-cross-origin");
+
+        let is_get = request.method == "GET" || request.method == "HEAD";
+        if request.path == "/healthz" {
+            connection.respond(200, "text/plain", "ok");
+        } else if request.path == "/api/run" && request.method == "GET" {
+            self._run_interactive(request, connection);
+        } else if request.path == "/api/run" && request.method == "POST" {
+            self._run(request, connection);
+        } else if request.path == "/api/shares" && request.method == "POST" {
+            self._share(request, connection);
+        } else if request.path.starts_with("/api/shares/") && is_get {
+            self._get_share(request.path.trim_prefix("/api/shares/"), connection);
+        } else if request.path == "/api/config" && is_get {
+            connection.set_header("Cache-Control", "no-cache");
+            _respond_json(connection, 200, object!(
+                ("version", self.version),
+                ("sharing", self.store.is_some()),
+                ("max_source", web::jobs::MAX_SOURCE as i32),
+            ));
+        } else if request.path.starts_with("/api/") {
+            _respond_error(connection, 404, "There is no such API.");
+        } else if !is_get {
+            connection.set_header("Allow", "GET, HEAD");
+            _respond_error(connection, 405, "Only GET is possible here.");
+        } else {
+            connection.set_header("Content-Security-Policy", CONTENT_SECURITY_POLICY);
+            connection.set_header("Cross-Origin-Opener-Policy", "same-origin");
+            // Whether there is a share is for the page to find out.
+            let is_page = request.path == "/" || request.path.starts_with("/s/");
+            if !self.assets.respond(if is_page { "/index.html" } else { request.path }, request, connection) {
+                connection.respond(404, "text/plain; charset=utf-8", "There is nothing here.");
+            }
+        }
+    }
+
+    /// Who is asking. To be freed by the caller.
+    fn _client(self: &Web, request: &Request, connection: &Connection) -> StringBuf {
+        client_key(forwarded_address(
+            request.header("x-forwarded-for").unwrap_or(""), connection.peer[..], self.proxies
+        ))
+    }
+
+    /// Whether somebody can run something now. If so, [slots] has to get one back.
+    fn _admit(self: &mut Web, client: &[u8]) -> Option<&[u8]> {
+        if !self.run_limiter.take(client) {
+            return Option::some("That was a lot of programs. Please wait a moment.");
+        }
+        if !self.slots.take(client) {
+            return Option::some("You have several programs running already. Please stop one of them first.");
+        }
+        Option::none()
+    }
+
+    fn _run_interactive(self: &mut Web, request: &Request, connection: &mut Connection) {
+        // Other sites cannot use their visitors to run things here.
+        let origin = request.header("origin");
+        if origin.is_some() {
+            let (_, host) = origin.unwrap().split_once("://").unwrap_or(("" as &[u8], "" as &[u8]));
+            if Option::some(host) != request.header("host") {
+                _respond_error(connection, 403, "This is not for other sites.");
+                return;
+            }
+        }
+        let client = self._client(request, connection);
+        defer client.free();
+
+        let socket = websocket::accept(request, connection, 512 * 1024);
+        if socket.is_none() {
+            return;
+        }
+        let session = Session::new(socket);
+        defer session.free();
+
+        let refusal = self._admit(client[..]);
+        if refusal.is_some() {
+            session.fail(refusal.unwrap());
+            session.socket._inner.close(websocket::CLOSE_POLICY);
+            return;
+        }
+        defer self.slots.give_back(client[..]);
+
+        let request = session.receive_job();
+        if request.is_none() {
+            session.socket._inner.close(websocket::CLOSE_PROTOCOL_ERROR);
+            return;
+        }
+        let request = request.unwrap();
+        defer request.free();
+        let job = web::jobs::canonical(&request);
+        if job.is_none() {
+            session.fail("This request is not valid, or the program is too long.");
+            session.socket._inner.close(websocket::CLOSE_POLICY);
+            return;
+        }
+        let job = job.unwrap();
+        defer job.free();
+
+        let started = Instant::now();
+        let is_done = session.run(&self.runners, &job, &request, "");
+        _log(&job, is_done, session.is_abandoned(), &started);
+        if is_done {
+            let signature = session.transcript.sign(&job, self.secret);
+            session.tell(object!(("type", "done"), ("signature", signature[..] as &[u8])));
+            signature.free();
+        }
+        session.socket._inner.close(websocket::CLOSE_NORMAL);
+    }
+
+    fn _run(self: &mut Web, request: &Request, connection: &mut Connection) {
+        let client = self._client(request, connection);
+        defer client.free();
+        let body = _parse_body(request, connection);
+        if body.is_none() {
+            return;
+        }
+        let body = body.unwrap();
+        defer body.free();
+        let job = web::jobs::canonical(&body);
+        if job.is_none() {
+            _respond_error(connection, 400, "This request is not valid, or the program is too long.");
+            return;
+        }
+        let job = job.unwrap();
+        defer job.free();
+
+        let refusal = self._admit(client[..]);
+        if refusal.is_some() {
+            _respond_error(connection, 429, refusal.unwrap());
+            return;
+        }
+        defer self.slots.give_back(client[..]);
+
+        let session = Session::new(Option::none());
+        defer session.free();
+        let started = Instant::now();
+        let is_done = session.run(&self.runners, &job, &body, string_field(&body, "stdin", ""));
+        _log(&job, is_done, false, &started);
+        if !is_done {
+            _respond_error(connection, 503, session.error);
+            return;
+        }
+        _respond_json(connection, 200, object!(
+            ("compiled", _parse_or_null(session.transcript.compiled[..])),
+            ("exited", _parse_or_null(session.transcript.exited[..])),
+            ("artifact", _parse_or_null(session.artifact[..])),
+            ("output", session.transcript.output[..] as &[u8]),
+        ));
+    }
+
+    fn _share(self: &mut Web, request: &Request, connection: &mut Connection) {
+        if self.store.is_none() {
+            _respond_error(connection, 404, "Sharing is not set up here.");
+            return;
+        }
+        let client = self._client(request, connection);
+        defer client.free();
+        let body = _parse_body(request, connection);
+        if body.is_none() {
+            return;
+        }
+        let body = body.unwrap();
+        defer body.free();
+        let job = web::jobs::canonical(&body);
+        if job.is_none() {
+            _respond_error(connection, 400, "This request is not valid, or the program is too long.");
+            return;
+        }
+        let job = job.unwrap();
+        defer job.free();
+
+        let document = share_document(&job, field(&body, "result"), self.secret);
+        if document.is_err() {
+            _respond_error(connection, 400, document.unwrap_err());
+            return;
+        }
+        let document = document.unwrap();
+        defer document.free();
+
+        if !self.share_limiter.take(client[..]) {
+            _respond_error(connection, 429, "That was a lot of links. Please wait a moment.");
+            return;
+        }
+        let id = self.store._inner.put(document[..]);
+        if id.is_none() {
+            _respond_error(connection, 502, "The link could not be made. Please try again later.");
+            return;
+        }
+        let id = id.unwrap();
+        defer id.free();
+        _respond_json(connection, 201, object!(("id", id[..] as &[u8])));
+    }
+
+    fn _get_share(self: &mut Web, id: &[u8], connection: &mut Connection) {
+        if self.store.is_none() || !web::shares::is_id(id) {
+            _respond_error(connection, 404, "There is no such program.");
+            return;
+        }
+        let result = self.store._inner.get(id);
+        if result.is_err() {
+            _respond_error(connection, 502, "The program could not be loaded. Please try again later.");
+            return;
+        }
+        let document = result.unwrap();
+        if document.is_none() {
+            _respond_error(connection, 404, "There is no such program.");
+            return;
+        }
+        let document = document.unwrap();
+        defer document.free();
+        connection.set_header("Cache-Control", "public, max-age=31536000, immutable");
+        connection.respond(200, JSON, document[..]);
+    }
+}
+
+/// The document that is stored for a share, always the same one for the same contents
+///
+/// The error says what is wrong with the request.
+fn share_document(
+    job: &JsonValue,
+    result: Option<&JsonValue>,
+    secret: &[u8]
+) -> std::result::Result<StringBuf, &[u8]> {
+    use std::fmt::write;
+
+    let document = StringBuf::from_slice("{\"version\":1");
+    for name in ["source", "action", "opt", "debug", "args"] {
+        let _ = write!(&document, ",\"{}\":{}", name, field(job, name).unwrap());
+    }
+
+    if result.is_some() && !result.unwrap().is_null() {
+        let result = result.unwrap();
+        let output = digest::base64::decode(string_field(result, "output", ""));
+        if output.is_none() || output.unwrap().len() > MAX_SHARED_OUTPUT {
+            document.free();
+            return Result::err("The output is too long to be shared.");
+        }
+        let transcript = Transcript {
+            compiled: StringBuf::from_slice(string_field(result, "compiled", "")),
+            exited: StringBuf::from_slice(string_field(result, "exited", "")),
+            output: output.unwrap(),
+        };
+        defer transcript.free();
+        let signature = transcript.sign(job, secret);
+        defer signature.free();
+        if !digest::equals_constant_time(signature[..], string_field(result, "signature", "")) {
+            document.free();
+            return Result::err("The output is not from this program. Please run it again.");
+        }
+        document.extend_from_slice(",\"result\":{");
+        for name in ["compiled", "exited", "output"] {
+            let _ = write!(
+                &document, "{}\"{}\":{}",
+                if name == "compiled" { "" } else { "," }, name, field(result, name).unwrap()
+            );
+        }
+        document.push('}');
+    }
+    document.push('}');
+    Result::ok(document)
+}
+
+/// The address of a client, given how many proxies are to be believed.
+///
+/// Each one appends the address that it sees, so whatever is further to the left could be made up.
+fn forwarded_address(forwarded: &[u8], peer: &[u8], proxies: usize) -> &[u8] {
+    let address = peer;
+    for _ in 0usize..proxies {
+        if forwarded.len() == 0 {
+            break;
+        }
+        let (rest, last) = forwarded.rsplit_once(",").unwrap_or(("" as &[u8], forwarded));
+        address = last.trim();
+        forwarded = rest;
+    }
+    address
+}
+
+fn _parse_body(request: &Request, connection: &mut Connection) -> Option<JsonValue> {
+    // (Other sites cannot send this type without asking first, which is never allowed.)
+    if !request.header_has("content-type", JSON) {
+        _respond_error(connection, 415, "The request has to be JSON.");
+        return Option::none();
+    }
+    let body = JsonValue::parse(request.body);
+    if body.is_err() || body.unwrap().as_object().is_none() {
+        _respond_error(connection, 400, "The request is not a valid JSON object.");
+        return Option::none();
+    }
+    Option::some(body.unwrap())
+}
+
+fn _parse_or_null(text: &[u8]) -> JsonValue {
+    JsonValue::parse(text).get().unwrap_or(JsonValue::null())
+}
+
+fn _respond_json(connection: &mut Connection, status: i32, value: JsonValue) {
+    let text = format!("{}", value).unwrap();
+    connection.respond(status, JSON, text[..]);
+    text.free();
+    value.free();
+}
+
+fn _respond_error(connection: &mut Connection, status: i32, message: &[u8]) {
+    _respond_json(connection, status, object!(("error", message)));
+}
+
+/// What is known about a run afterwards: nothing about who, and nothing about the program.
+fn _log(job: &JsonValue, is_done: bool, is_abandoned: bool, started: &Instant) {
+    println!(
+        "web: {} -O{}, {} bytes: {} after {} ms",
+        string_field(job, "action", ""), string_field(job, "opt", ""), string_field(job, "source", "").len(),
+        if is_done { "done" } else if is_abandoned { "abandoned" } else { "failed" },
+        (started.elapsed().total_secs() * 1000.0) as i64
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_forwarded_address() {
+        assert_eq!(forwarded_address("", "10.0.0.1", 0), "10.0.0.1");
+        assert_eq!(forwarded_address("6.6.6.6", "10.0.0.1", 0), "10.0.0.1");
+        assert_eq!(forwarded_address("6.6.6.6, 1.2.3.4", "10.0.0.1", 1), "1.2.3.4");
+        assert_eq!(forwarded_address("6.6.6.6, 1.2.3.4, 10.0.0.2", "10.0.0.1", 2), "1.2.3.4");
+        assert_eq!(forwarded_address("1.2.3.4", "10.0.0.1", 2), "1.2.3.4");
+        assert_eq!(forwarded_address("", "10.0.0.1", 1), "10.0.0.1");
+    }
+
+    #[test]
+    fn test_share_document() {
+        let job = web::jobs::canonical(&JsonValue::parse("{\"source\":\"fn main() {}\"}").unwrap()).unwrap();
+        let document = share_document(&job, Option::none(), "secret").unwrap();
+        assert_eq!(
+            document[..] as &[u8],
+            "{\"version\":1,\"source\":\"fn main() {}\",\"action\":\"run\",\"opt\":\"0\",\"debug\":true,\"args\":[]}"
+        );
+
+        let transcript = Transcript::new();
+        transcript.output.extend_from_slice("hi");
+        let signature = transcript.sign(&job, "secret");
+        let result = object!(
+            ("compiled", ""), ("exited", ""), ("output", "aGk="), ("signature", signature[..] as &[u8])
+        );
+        assert!(share_document(&job, Option::some(&result as &JsonValue), "secret").is_ok());
+        assert!(share_document(&job, Option::some(&result as &JsonValue), "other").is_err());
+        result = object!(("compiled", ""), ("exited", ""), ("output", "aG8="), ("signature", signature[..] as &[u8]));
+        assert!(share_document(&job, Option::some(&result as &JsonValue), "secret").is_err());
+    }
+}

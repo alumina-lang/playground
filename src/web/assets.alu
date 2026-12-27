@@ -1,0 +1,140 @@
+//! The files that make up the page, all of which are in memory
+
+use std::collections::{HashMap, Vector};
+use std::string::{StringBuf, ends_with, starts_with, trim_suffix, trim_prefix};
+use std::fs::{File, Path, FileType, read_directory};
+use std::fmt::format;
+use http::{Request, Connection};
+use digest::sha256::Sha256;
+
+struct Asset {
+    content_type: &[u8],
+    contents: StringBuf,
+    /// The same, compressed at build time
+    gzip: Option<StringBuf>,
+    brotli: Option<StringBuf>,
+    etag: StringBuf,
+    /// Its name has a hash of the contents in it, so it never changes.
+    immutable: bool,
+}
+
+struct Assets {
+    /// By path, such as `/index.html`
+    _files: HashMap<StringBuf, Asset>,
+}
+
+impl Assets {
+    /// Load all files in a directory and below.
+    fn load(directory: &[u8]) -> std::io::Result<Assets> {
+        let assets = Assets { _files: HashMap::new() };
+        assets._load_directory(directory, "")?;
+
+        // Attach the compressed ones to the originals.
+        let paths: Vector<StringBuf> = Vector::new();
+        defer paths.free();
+        for (path, _) in assets._files {
+            paths.push(path);
+        }
+        for path in paths {
+            for (suffix, is_brotli) in [(".gz" as &[u8], false), (".br" as &[u8], true)] {
+                if path[..].ends_with(suffix) {
+                    let compressed = assets._files.get_ref(&path).unwrap().contents;
+                    let original = assets._files.get_borrowed_mut(path[..].trim_suffix(suffix));
+                    if original.is_some() {
+                        if is_brotli {
+                            original.unwrap().brotli = Option::some(compressed);
+                        } else {
+                            original.unwrap().gzip = Option::some(compressed);
+                        }
+                    }
+                }
+            }
+        }
+        Result::ok(assets)
+    }
+
+    fn _load_directory(self: &mut Assets, directory: &[u8], prefix: &[u8]) -> std::io::Result<()> {
+        let entries = read_directory(Path::new(directory))?;
+        defer entries.close();
+        for entry in entries {
+            let entry = entry?;
+            let file = format!("{}/{}", directory, entry.name()).unwrap();
+            let path = format!("{}/{}", prefix, entry.name()).unwrap();
+            if entry.file_type() == FileType::Directory {
+                self._load_directory(file[..], path[..])?;
+                path.free();
+            } else {
+                let contents = File::read_to_string(Path::new(file[..]))?;
+                let hash = digest::hex(&Sha256::hash(contents[..]));
+                let _ = self._files.insert(path, Asset {
+                    content_type: content_type(path[..]),
+                    contents: contents,
+                    gzip: Option::none(),
+                    brotli: Option::none(),
+                    etag: format!("\"{}\"", hash[..16] as &[u8]).unwrap(),
+                    immutable: path[..].starts_with("/assets/"),
+                });
+                hash.free();
+            }
+            file.free();
+        }
+        Result::ok(())
+    }
+
+    fn get(self: &Assets, path: &[u8]) -> Option<&Asset> {
+        self._files.get_borrowed_ref(path)
+    }
+
+    /// Respond with a file, if there is one with this path.
+    fn respond(self: &Assets, path: &[u8], request: &Request, connection: &mut Connection) -> bool {
+        let asset = self.get(path);
+        if asset.is_none() {
+            return false;
+        }
+        let asset = asset.unwrap();
+
+        connection.set_header("ETag", asset.etag[..]);
+        connection.set_header("Vary", "Accept-Encoding");
+        connection.set_header("Cache-Control", if asset.immutable {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        });
+        if request.header("if-none-match") == Option::some(asset.etag[..] as &[u8]) {
+            connection.respond(304, "", "");
+            return true;
+        }
+
+        let body = asset.contents[..];
+        if asset.brotli.is_some() && request.header_has("accept-encoding", "br") {
+            connection.set_header("Content-Encoding", "br");
+            body = asset.brotli._inner[..];
+        } else if asset.gzip.is_some() && request.header_has("accept-encoding", "gzip") {
+            connection.set_header("Content-Encoding", "gzip");
+            body = asset.gzip._inner[..];
+        }
+        connection.respond(200, asset.content_type, body);
+        true
+    }
+}
+
+fn content_type(path: &[u8]) -> &[u8] {
+    for (suffix, name) in [
+        (".html", "text/html; charset=utf-8"),
+        (".js", "text/javascript; charset=utf-8"),
+        (".css", "text/css; charset=utf-8"),
+        (".json", "application/json"),
+        (".webmanifest", "application/manifest+json"),
+        (".svg", "image/svg+xml"),
+        (".png", "image/png"),
+        (".ico", "image/x-icon"),
+        (".woff2", "font/woff2"),
+        (".wasm", "application/wasm"),
+        (".txt", "text/plain; charset=utf-8")
+    ] {
+        if path.ends_with(suffix) {
+            return name;
+        }
+    }
+    "application/octet-stream"
+}

@@ -1,0 +1,5 @@
+//! The server that browsers talk to (see [web])
+
+fn main() {
+    web::serve();
+}

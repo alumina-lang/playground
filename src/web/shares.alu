@@ -1,0 +1,134 @@
+//! Programs that somebody has a link to
+//!
+//! A share is a JSON document that never changes. Its name is part of the hash of its contents, so
+//! there is no need to count, to ask whether a name is taken, or to know who made it.
+
+use std::string::StringBuf;
+use std::fmt::format;
+use std::fs::{File, Path, create_directory, exists, rename};
+use json::JsonValue;
+use json::builder::object;
+use digest::sha256::Sha256;
+
+const ID_LENGTH: usize = 12;
+
+/// Where shares are kept
+struct Store {
+    /// A directory, for development. If it is empty, it is the bucket.
+    _directory: &[u8],
+    _bucket: s3::Bucket,
+    /// What all names in the bucket start with
+    _prefix: &[u8],
+}
+
+impl Store {
+    /// The one that is set up in the environment, or none
+    fn from_environment() -> Option<Store> {
+        let bucket = s3::Bucket {
+            endpoint: config::string("PLAYGROUND_S3_ENDPOINT", "https://s3.amazonaws.com"),
+            region: config::string("PLAYGROUND_S3_REGION", "us-east-1"),
+            name: config::string("PLAYGROUND_S3_BUCKET", ""),
+            access_key: config::string("PLAYGROUND_S3_ACCESS_KEY", ""),
+            secret_key: config::string("PLAYGROUND_S3_SECRET_KEY", ""),
+        };
+        let directory = config::string("PLAYGROUND_SHARES_DIR", "");
+        if bucket.name.len() == 0 && directory.len() == 0 {
+            return Option::none();
+        }
+        Option::some(Store {
+            _directory: if bucket.name.len() == 0 { directory } else { "" },
+            _bucket: bucket,
+            _prefix: config::string("PLAYGROUND_S3_PREFIX", "shares/"),
+        })
+    }
+
+    /// Keep a document. Returns its ID, or none if that did not work.
+    fn put(self: &Store, document: &[u8]) -> Option<StringBuf> {
+        let id = share_id(document);
+        let result = if self._directory.len() > 0 {
+            self._put_file(id[..], document)
+        } else {
+            let key = format!("{}{}.json", self._prefix, id).unwrap();
+            defer key.free();
+            let result = self._bucket.put(key[..], "application/json", document);
+            if result.is_err() {
+                eprintln!("web: a share could not be stored: {}", result.unwrap_err());
+                result._inner.err.free();
+            }
+            result.is_ok()
+        };
+        if !result {
+            id.free();
+            return Option::none();
+        }
+        Option::some(id)
+    }
+
+    /// The document with an ID (see [is_id]). None if there is none, an error if nobody knows.
+    fn get(self: &Store, id: &[u8]) -> std::result::Result<Option<StringBuf>, ()> {
+        assert!(is_id(id));
+        if self._directory.len() > 0 {
+            let path = format!("{}/{}.json", self._directory, id).unwrap();
+            defer path.free();
+            return Result::ok(File::read_to_string(Path::new(path[..])).get());
+        }
+
+        let key = format!("{}{}.json", self._prefix, id).unwrap();
+        defer key.free();
+        let result = self._bucket.get(key[..]);
+        if result.is_err() {
+            eprintln!("web: a share could not be read: {}", result.unwrap_err());
+            return Result::err(());
+        }
+        Result::ok(result.unwrap())
+    }
+
+    fn _put_file(self: &Store, id: &[u8], document: &[u8]) -> bool {
+        if !exists(Path::new(self._directory)) {
+            let _ = create_directory(Path::new(self._directory));
+        }
+        let path = format!("{}/{}.json", self._directory, id).unwrap();
+        defer path.free();
+        let temporary = format!("{}/{}.{}", self._directory, id, libc::pthread_self() as usize).unwrap();
+        defer temporary.free();
+        let result = File::write_string(Path::new(temporary[..]), document);
+        if result.is_err() || rename(Path::new(temporary[..]), Path::new(path[..])).is_err() {
+            eprintln!("web: {} could not be written", path);
+            return false;
+        }
+        true
+    }
+}
+
+/// The name of a document: 70 bits of its hash, without characters that look alike
+fn share_id(document: &[u8]) -> StringBuf {
+    let alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let hash = Sha256::hash(document);
+    let number = 0u128;
+    for i in 0usize..16 {
+        number = (number << 8) | hash[i] as u128;
+    }
+    let id = StringBuf::with_capacity(ID_LENGTH);
+    for _ in 0usize..ID_LENGTH {
+        id.push(alphabet[(number % 58) as usize]);
+        number /= 58;
+    }
+    id
+}
+
+fn is_id(text: &[u8]) -> bool {
+    text.len() == ID_LENGTH && text.iter().all(|c: u8| -> bool { std::string::is_alphanumeric(c) })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_share_id() {
+        let id = share_id("{}");
+        assert!(is_id(id[..]));
+        assert_eq!(id, share_id("{}"));
+        assert_ne!(id, share_id("{ }"));
+        assert!(!is_id("../../../etc"));
+        assert!(!is_id("abc"));
+    }
+}

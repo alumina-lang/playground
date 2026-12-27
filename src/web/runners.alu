@@ -1,0 +1,154 @@
+//! Finding a runner that has nothing to do
+//!
+//! There are several, each of which does one thing at a time. The host name that they share
+//! resolves to the addresses of all of them. Nobody keeps track of which is busy: they say so.
+
+use std::collections::Vector;
+use std::net::{NameLookup, SocketAddr, AddrKind};
+use std::random::thread_rng;
+use std::string::contains;
+use std::sync::Mutex;
+use wire::{Channel, Kind, Message};
+use runner::string_field;
+use json::JsonValue;
+
+struct Runners {
+    host: &[u8],
+    port: u16,
+    /// How many can wait at most
+    max_waiting: usize,
+    _lock: Mutex,
+    /// Who waits for a runner, in the order in which they came
+    _waiting: Vector<u64>,
+    _next_ticket: u64,
+}
+
+impl Runners {
+    fn new(host: &[u8], port: u16, max_waiting: usize) -> Runners {
+        Runners {
+            host: host,
+            port: port,
+            max_waiting: max_waiting,
+            _lock: Mutex::new(),
+            _waiting: Vector::new(),
+            _next_ticket: 1,
+        }
+    }
+
+    /// Get in line. Returns a ticket, or none if the line is too long.
+    fn join(self: &mut Runners) -> Option<u64> {
+        self._lock.lock();
+        defer self._lock.unlock();
+        if self._waiting.len() >= self.max_waiting {
+            return Option::none();
+        }
+        let ticket = self._next_ticket;
+        self._next_ticket += 1;
+        self._waiting.push(ticket);
+        Option::some(ticket)
+    }
+
+    /// How many others are first
+    fn position(self: &mut Runners, ticket: u64) -> usize {
+        self._lock.lock();
+        defer self._lock.unlock();
+        for (i, other) in self._waiting.iter().enumerate() {
+            if other == ticket {
+                return i;
+            }
+        }
+        0
+    }
+
+    fn leave(self: &mut Runners, ticket: u64) {
+        self._lock.lock();
+        defer self._lock.unlock();
+        let rest: Vector<u64> = Vector::new();
+        for other in self._waiting {
+            if other != ticket {
+                rest.push(other);
+            }
+        }
+        self._waiting.free();
+        self._waiting = rest;
+    }
+
+    /// Connect to any runner that has nothing to do, if there is one.
+    ///
+    /// Its first message is appended to `ready`.
+    fn connect(self: &Runners, ready: &mut std::string::StringBuf) -> Option<Channel> {
+        let addresses: Vector<SocketAddr> = Vector::new();
+        defer addresses.free();
+        let lookup = NameLookup::resolve(self.host, self.port);
+        if lookup.is_err() {
+            return Option::none();
+        }
+        for address in lookup.unwrap() {
+            addresses.push(address);
+        }
+        lookup._inner.ok.free();
+        if addresses.len() == 0 {
+            return Option::none();
+        }
+
+        // Start somewhere, so that not everybody asks the same one first.
+        let first = thread_rng().next(0usize..addresses.len());
+        for i in 0usize..addresses.len() {
+            let channel = _try_connect(&addresses[(first + i) % addresses.len()], ready);
+            if channel.is_some() {
+                return channel;
+            }
+        }
+        Option::none()
+    }
+}
+
+fn _try_connect(address: &SocketAddr, ready: &mut std::string::StringBuf) -> Option<Channel> {
+    let family = if address.kind == AddrKind::V6 { libc::AF_INET6 } else { libc::AF_INET };
+    let fd = libc::socket(family, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0);
+    if fd < 0 {
+        return Option::none();
+    }
+    let channel = Channel::new(fd);
+    let len = if address.kind == AddrKind::V6 {
+        std::mem::size_of::<libc::sockaddr_in6>()
+    } else {
+        std::mem::size_of::<libc::sockaddr_in>()
+    };
+    let ret = libc::connect(fd, &address.inner as &libc::sockaddr, len as libc::socklen_t);
+    if ret != 0 && std::io::Error::from_errno().as_errno() != Option::some(libc::EINPROGRESS) {
+        channel.free();
+        return Option::none();
+    }
+    let one: libc::c_int = 1;
+    libc::setsockopt(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY, &one as &void, 4);
+
+    // It either says that it is ready, or that it is busy.
+    if http::wait(fd, libc::POLLIN, 1.0) {
+        channel.receive();
+        let message = channel.next();
+        if message.is_some() && message.unwrap().payload.contains("\"ready\"") {
+            ready.clear();
+            ready.extend_from_slice(message.unwrap().payload);
+            return Option::some(channel);
+        }
+    }
+    channel.free();
+    Option::none()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_line() {
+        let runners = Runners::new("", 0, 2);
+        let a = runners.join().unwrap();
+        let b = runners.join().unwrap();
+        assert!(runners.join().is_none());
+        assert_eq!(runners.position(a), 0);
+        assert_eq!(runners.position(b), 1);
+        runners.leave(a);
+        assert_eq!(runners.position(b), 0);
+        assert!(runners.join().is_some());
+    }
+}

@@ -260,7 +260,7 @@ impl Runner {
         // -- The program --
         let args: Vector<&[u8]> = Vector::from_slice(&["/work/main"]);
         defer args.free();
-        let given = _field(request, "args");
+        let given = field(request, "args");
         if given.is_some() && given.unwrap().as_array().is_some() {
             for arg in given.unwrap().as_array().unwrap() {
                 if arg.as_string().is_some() && args.len() < 64 {
@@ -422,7 +422,7 @@ fn _send_outcome(client: &mut Channel, kind: &[u8], outcome: &Outcome, output: &
 
 /// A string in a JSON object, or something else if there is none.
 fn string_field(object: &JsonValue, name: &[u8], default: &[u8]) -> &[u8] {
-    let value = _field(object, name);
+    let value = field(object, name);
     if value.is_some() && value.unwrap().as_string().is_some() {
         value.unwrap().as_string().unwrap()[..]
     } else {
@@ -432,17 +432,18 @@ fn string_field(object: &JsonValue, name: &[u8], default: &[u8]) -> &[u8] {
 
 /// A number in a JSON object that is made to fit into a range.
 fn number_field(object: &JsonValue, name: &[u8], default: i32, min: i32, max: i32) -> i32 {
-    let value = _field(object, name);
+    let value = field(object, name);
     let number = if value.is_some() { value.unwrap().as_number::<i32>().unwrap_or(default) } else { default };
     std::cmp::max(min, std::cmp::min(max, number))
 }
 
 fn bool_field(object: &JsonValue, name: &[u8], default: bool) -> bool {
-    let value = _field(object, name);
+    let value = field(object, name);
     if value.is_some() { value.unwrap().as_boolean().unwrap_or(default) } else { default }
 }
 
-fn _field(object: &JsonValue, name: &[u8]) -> Option<&JsonValue> {
+/// Whatever has this name in a JSON object, if that is what it is
+fn field(object: &JsonValue, name: &[u8]) -> Option<&JsonValue> {
     let map = object.as_object();
     if map.is_none() {
         return Option::none();

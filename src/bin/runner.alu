@@ -1,0 +1,7 @@
+//! The server that compiles and runs programs, and that only the other one talks to (see [runner])
+//!
+//! It is a program of its own so that there is nothing in it that it does not need.
+
+fn main() {
+    runner::serve();
+}

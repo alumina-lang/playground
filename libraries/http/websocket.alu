@@ -1,0 +1,434 @@
+//! WebSocket (RFC 6455), the server's side
+//!
+//! [accept] responds to a request that wants to be upgraded. After that, a [WebSocket] is messages
+//! in both directions. It does not block unless asked to, so it can be used with `poll` together with
+//! something else:
+//!
+//! ```rust,ignore
+//! let socket = websocket::accept(&request, connection)?;
+//! defer socket.free();
+//!
+//! while !socket.closed {
+//!     socket.receive(10.0); // wait for up to 10 seconds
+//!     loop {
+//!         let message = socket.next();
+//!         if message.is_none() { break; }
+//!         socket.send(Kind::Text, message.unwrap().payload);
+//!     }
+//! }
+//! ```
+
+use std::string::{StringBuf, trim};
+use std::io::Error;
+use digest::sha1::Sha1;
+use digest::base64;
+
+const _GUID: &[u8] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+enum Kind {
+    Text = 1u8,
+    Binary = 2u8,
+}
+
+const _CONTINUATION: u8 = 0;
+const _CLOSE: u8 = 8;
+const _PING: u8 = 9;
+const _PONG: u8 = 10;
+
+/// Codes that say why a connection was closed
+const CLOSE_NORMAL: u16 = 1000;
+const CLOSE_PROTOCOL_ERROR: u16 = 1002;
+const CLOSE_POLICY: u16 = 1008;
+const CLOSE_TOO_LARGE: u16 = 1009;
+
+struct Message {
+    kind: Kind,
+    /// Valid until the next message is asked for
+    payload: &[u8],
+}
+
+/// Respond to a request to use WebSocket on this connection.
+///
+/// If it is not a valid one, that is the response, and there is no [WebSocket].
+///
+/// Browsers let any website connect to any other one, so whoever accepts a connection has to look at
+/// the `Origin` header first if it matters.
+fn accept(request: &Request, connection: &mut Connection, max_message: usize) -> Option<WebSocket> {
+    let key = request.header("sec-websocket-key").unwrap_or("");
+    if request.method != "GET"
+        || !request.header_has("upgrade", "websocket")
+        || !request.header_has("connection", "upgrade")
+        || key.len() != 24 {
+        connection.set_header("Upgrade", "websocket");
+        connection.respond(426, "text/plain", "This is for WebSocket connections.");
+        return Option::none();
+    }
+    if request.header("sec-websocket-version") != Option::some("13" as &[u8]) {
+        connection.set_header("Sec-WebSocket-Version", "13");
+        connection.respond(426, "text/plain", "Only version 13 is supported.");
+        return Option::none();
+    }
+
+    let accept = accept_key(key);
+    defer accept.free();
+    connection.set_header("Upgrade", "websocket");
+    connection.set_header("Connection", "Upgrade");
+    connection.set_header("Sec-WebSocket-Accept", accept[..]);
+    connection.closing = false;
+    connection.respond(101, "", "");
+    connection.closing = true;
+
+    let socket = WebSocket::new(connection.fd, max_message);
+    socket._in.extend_from_slice(connection.take_rest());
+    Option::some(socket)
+}
+
+/// The proof that the server knows what it is being asked
+fn accept_key(key: &[u8]) -> StringBuf {
+    let hash = Sha1::new();
+    hash.update(key);
+    hash.update(_GUID);
+    base64::encode(&hash.finish())
+}
+
+/// A connection that messages can be sent and received on
+struct WebSocket {
+    fd: libc::c_int,
+    /// Nothing can be sent or received any more.
+    closed: bool,
+    max_message: usize,
+    _in: StringBuf,
+    /// Bytes at the start of `_in` that are done with
+    _used: usize,
+    _out: StringBuf,
+    _sent: usize,
+    /// A message that comes in several parts, and its kind
+    _parts: StringBuf,
+    _parts_kind: Option<Kind>,
+}
+
+impl WebSocket {
+    fn new(fd: libc::c_int, max_message: usize) -> WebSocket {
+        WebSocket {
+            fd: fd,
+            closed: false,
+            max_message: max_message,
+            _in: StringBuf::new(),
+            _used: 0,
+            _out: StringBuf::new(),
+            _sent: 0,
+            _parts: StringBuf::new(),
+            _parts_kind: Option::none(),
+        }
+    }
+
+    /// Bytes that wait to be sent
+    fn pending(self: &WebSocket) -> usize {
+        self._out.len() - self._sent
+    }
+
+    /// Receive what there is, after waiting for up to so many seconds. [next] then has the messages.
+    fn receive(self: &mut WebSocket, seconds: f64) {
+        if seconds > 0.0 && !http::wait(self.fd, libc::POLLIN, seconds) {
+            return;
+        }
+        let bytes: [u8; 16384];
+        while !self.closed && self._in.len() - self._used <= self.max_message {
+            let n = libc::recv(self.fd, &bytes[0] as &mut void, bytes.len(), libc::MSG_DONTWAIT);
+            if n > 0 {
+                self._in.extend_from_slice(bytes[..n as usize]);
+            } else if n == 0 {
+                self.closed = true;
+            } else {
+                self._on_error();
+                break;
+            }
+        }
+    }
+
+    /// The next message, if all of it was received.
+    fn next(self: &mut WebSocket) -> Option<Message> {
+        if self._parts_kind.is_none() {
+            self._parts.clear();
+        }
+        loop {
+            let frame = self._next_frame();
+            if frame.is_none() {
+                return Option::none();
+            }
+            let (first, payload) = frame.unwrap();
+            let is_last = first & 0x80 != 0;
+            let opcode = first & 0x0f;
+
+            if opcode >= 8 {
+                self._handle_control(opcode, payload);
+                continue;
+            }
+
+            // Either the first part of a message, or another one
+            if (opcode == _CONTINUATION) != self._parts_kind.is_some() || opcode > 2 {
+                self.close(CLOSE_PROTOCOL_ERROR);
+                return Option::none();
+            }
+            if opcode != _CONTINUATION {
+                let kind = if opcode == 1 { Kind::Text } else { Kind::Binary };
+                if is_last {
+                    return Option::some(Message { kind: kind, payload: payload });
+                }
+                self._parts_kind = Option::some(kind);
+            }
+            if self._parts.len() + payload.len() > self.max_message {
+                self.close(CLOSE_TOO_LARGE);
+                return Option::none();
+            }
+            self._parts.extend_from_slice(payload);
+            if is_last {
+                let kind = self._parts_kind.unwrap();
+                self._parts_kind = Option::none();
+                return Option::some(Message { kind: kind, payload: self._parts[..] });
+            }
+        }
+    }
+
+    /// The first byte and the payload of the next frame
+    fn _next_frame(self: &mut WebSocket) -> Option<(u8, &[u8])> {
+        let bytes = self._in[self._used..];
+        if bytes.len() < 2 {
+            return Option::none();
+        }
+        let first = bytes[0];
+        let len = (bytes[1] & 0x7f) as usize;
+        let is_control = first & 0x08 != 0;
+        // Clients have to mask what they send. No extensions were agreed on.
+        if bytes[1] & 0x80 == 0 || first & 0x70 != 0 || (is_control && (len > 125 || first & 0x80 == 0)) {
+            self.close(CLOSE_PROTOCOL_ERROR);
+            return Option::none();
+        }
+
+        let start = 2usize;
+        let extra = if len == 126 { 2usize } else if len == 127 { 8usize } else { 0usize };
+        if bytes.len() < start + extra + 4 {
+            return Option::none();
+        }
+        if extra > 0 {
+            len = 0;
+            for byte in bytes[start..start + extra] {
+                if len > self.max_message {
+                    break;
+                }
+                len = (len << 8) | byte as usize;
+            }
+            start += extra;
+        }
+        if len > self.max_message {
+            self.close(CLOSE_TOO_LARGE);
+            return Option::none();
+        }
+        let mask = [bytes[start], bytes[start + 1], bytes[start + 2], bytes[start + 3]];
+        start += 4;
+        if bytes.len() < start + len {
+            self._compact();
+            return Option::none();
+        }
+
+        let payload = bytes[start..start + len];
+        for i in 0usize..len {
+            payload[i] ^= mask[i & 3];
+        }
+        self._used += start + len;
+        Option::some((first, payload as &[u8]))
+    }
+
+    /// Drop what was used. This is only done when nothing refers to it.
+    fn _compact(self: &mut WebSocket) {
+        if self._used > 0 {
+            let rest = StringBuf::from_slice(self._in[self._used..]);
+            self._in.free();
+            self._in = rest;
+            self._used = 0;
+        }
+    }
+
+    fn _handle_control(self: &mut WebSocket, opcode: u8, payload: &[u8]) {
+        switch opcode {
+            _PING => self._send_frame(_PONG, payload),
+            _PONG => {},
+            _CLOSE => {
+                self._send_frame(_CLOSE, payload[..if payload.len() < 2 { 0usize } else { 2usize }]);
+                self.closed = true;
+            },
+            _ => self.close(CLOSE_PROTOCOL_ERROR)
+        }
+    }
+
+    /// Send a message. What cannot be sent at once is sent by [flush].
+    fn send(self: &mut WebSocket, kind: Kind, payload: &[u8]) {
+        self._send_frame(kind as u8, payload);
+    }
+
+    /// Ask for a sign of life. This also keeps proxies from closing the connection.
+    fn ping(self: &mut WebSocket) {
+        self._send_frame(_PING, "");
+    }
+
+    /// Say goodbye, and why. Nothing can be sent after this.
+    fn close(self: &mut WebSocket, code: u16) {
+        self._send_frame(_CLOSE, &[(code >> 8) as u8, code as u8]);
+        self.closed = true;
+    }
+
+    fn _send_frame(self: &mut WebSocket, opcode: u8, payload: &[u8]) {
+        if self.closed {
+            return;
+        }
+        let len = payload.len();
+        self._out.push(0x80 | opcode);
+        if len < 126 {
+            self._out.push(len as u8);
+        } else if len < 65536 {
+            self._out.extend_from_slice(&[126u8, (len >> 8) as u8, len as u8]);
+        } else {
+            self._out.push(127);
+            for i in 0usize..8 {
+                self._out.push((len as u64 >> (56 - i * 8)) as u8);
+            }
+        }
+        self._out.extend_from_slice(payload);
+        self.flush();
+    }
+
+    /// Send as much as is possible now.
+    fn flush(self: &mut WebSocket) {
+        while self.pending() > 0 {
+            let rest = self._out[self._sent..];
+            let n = libc::send(self.fd, rest.as_ptr() as &void, rest.len(), libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT);
+            if n < 0 {
+                self._on_error();
+                return;
+            }
+            self._sent += n as usize;
+        }
+        self._out.clear();
+        self._sent = 0;
+    }
+
+    fn _on_error(self: &mut WebSocket) {
+        let errno = Error::from_errno().as_errno();
+        if errno != Option::some(libc::EAGAIN) && errno != Option::some(libc::EINTR) {
+            self.closed = true;
+        }
+    }
+
+    /// Send what is left, and free the buffers. The connection itself is somebody else's.
+    ///
+    /// @ std::mem::Freeable::free
+    fn free(self: &mut WebSocket) {
+        let attempts = 0;
+        while self.pending() > 0 && attempts < 10 && http::wait(self.fd, libc::POLLOUT, 0.5) {
+            self.flush();
+            attempts += 1;
+        }
+        self._in.free();
+        self._out.free();
+        self._parts.free();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn pair(max_message: usize) -> (WebSocket, libc::c_int) {
+        let fds: [libc::c_int; 2];
+        assert_eq!(libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, &fds[0]), 0);
+        (WebSocket::new(fds[0], max_message), fds[1])
+    }
+
+    /// What a client would send
+    fn send(fd: libc::c_int, first: u8, payload: &[u8]) {
+        let mask = "\x01\x02\x03\x04" as &[u8];
+        let frame = StringBuf::from_slice(&[first, 0x80 | payload.len() as u8]);
+        defer frame.free();
+        if payload.len() >= 126 {
+            frame[1] = 0x80 | 126;
+            frame.extend_from_slice(&[(payload.len() >> 8) as u8, payload.len() as u8]);
+        }
+        frame.extend_from_slice(mask);
+        for (i, byte) in payload.iter().enumerate() {
+            frame.push(byte ^ mask[i & 3]);
+        }
+        libc::write(fd, frame[..].as_ptr() as &void, frame.len());
+    }
+
+    fn sent(fd: libc::c_int) -> StringBuf {
+        let buf: [u8; 1000];
+        let n = libc::recv(fd, &buf[0] as &mut void, 1000, libc::MSG_DONTWAIT);
+        StringBuf::from_slice(buf[..if n < 0 { 0usize } else { n as usize }])
+    }
+
+    #[test]
+    fn test_accept_key() {
+        // (The example in the RFC)
+        assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ==").as_slice(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    }
+
+    #[test]
+    fn test_messages() {
+        let (socket, fd) = pair(1000);
+        defer socket.free();
+
+        send(fd, 0x81, "hello");
+        send(fd, 0x02, "a");
+        send(fd, 0x89, "are you there?");
+        send(fd, 0x00, "b");
+        send(fd, 0x80, "c");
+        let long: [u8; 500];
+        long[..].fill('x');
+        send(fd, 0x82, &long);
+        socket.receive(1.0);
+
+        let message = socket.next().unwrap();
+        assert!(message.kind == Kind::Text);
+        assert_eq!(message.payload, "hello");
+        message = socket.next().unwrap();
+        assert!(message.kind == Kind::Binary);
+        assert_eq!(message.payload, "abc");
+        assert_eq!(sent(fd).as_slice(), "\x8a\x0eare you there?");
+        assert_eq!(socket.next().unwrap().payload, &long);
+        assert!(socket.next().is_none());
+        assert!(!socket.closed);
+
+        socket.send(Kind::Text, "hi");
+        assert_eq!(sent(fd).as_slice(), "\x81\x02hi");
+        send(fd, 0x88, "\x03\xe8bye");
+        socket.receive(1.0);
+        assert!(socket.next().is_none());
+        assert!(socket.closed);
+        assert_eq!(sent(fd).as_slice(), "\x88\x02\x03\xe8");
+    }
+
+    fn close_code(first: u8, payload: &[u8]) -> i32 {
+        let (socket, fd) = pair(100);
+        send(fd, first, payload);
+        socket.receive(1.0);
+        assert!(socket.next().is_none());
+        let sent = sent(fd);
+        if !socket.closed || sent.len() < 4 { 0 } else { (sent[2] as i32 << 8) | sent[3] as i32 }
+    }
+
+    #[test]
+    fn test_invalid() {
+        let long: [u8; 200];
+        long[..].fill('x');
+        assert_eq!(close_code(0x80, "nothing to go on with"), 1002);
+        assert_eq!(close_code(0xc1, "an extension"), 1002);
+        assert_eq!(close_code(0x83, "unknown"), 1002);
+        assert_eq!(close_code(0x09, "a ping in parts"), 1002);
+        assert_eq!(close_code(0x81, &long), 1009);
+        assert_eq!(close_code(0x01, "fine"), 0);
+
+        let (socket, fd) = pair(100);
+        libc::write(fd, "\x81\x01x".as_ptr() as &void, 3); // not masked
+        socket.receive(1.0);
+        assert!(socket.next().is_none());
+        assert!(socket.closed);
+    }
+}

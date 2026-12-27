@@ -1,0 +1,88 @@
+//! SHA-1, for protocols that need it
+//!
+//! It is possible to find two messages with the same hash. Use [digest::sha256] if there is a choice.
+
+use digest::BlockHash;
+
+/// A SHA-1 hash that is being calculated
+struct Sha1 {
+    _state: [u32; 5],
+    _buffer: [u8; 64],
+    _buffered: usize,
+    _len: u64,
+}
+
+impl Sha1 {
+    fn new() -> Sha1 {
+        let hash: Sha1 = std::mem::zeroed();
+        hash._state = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+        hash
+    }
+
+    /// The hash of a slice
+    fn hash(bytes: &[u8]) -> [u8; 20] {
+        let hash = Sha1::new();
+        hash.update(bytes);
+        hash.finish()
+    }
+
+    /// @ BlockHash::compress
+    fn compress(self: &mut Sha1, block: &[u8]) {
+        let w: [u32; 80];
+        for i in 0usize..16 {
+            w[i] = (block[i * 4] as u32 << 24) | (block[i * 4 + 1] as u32 << 16)
+                | (block[i * 4 + 2] as u32 << 8) | block[i * 4 + 3] as u32;
+        }
+        for i in 16usize..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+
+        let (a, b, c, d, e) = (self._state[0], self._state[1], self._state[2], self._state[3], self._state[4]);
+        for i in 0usize..80 {
+            let (f, k) = if i < 20 {
+                ((b & c) | (~b & d), 0x5a827999u32)
+            } else if i < 40 {
+                (b ^ c ^ d, 0x6ed9eba1u32)
+            } else if i < 60 {
+                ((b & c) | (b & d) | (c & d), 0x8f1bbcdcu32)
+            } else {
+                (b ^ c ^ d, 0xca62c1d6u32)
+            };
+            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[i]);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = t;
+        }
+        for (i, x) in [a, b, c, d, e].iter().enumerate() {
+            self._state[i] = self._state[i].wrapping_add(x);
+        }
+    }
+
+    /// The hash. Nothing can be added after this.
+    fn finish(self: &mut Sha1) -> [u8; 20] {
+        self._pad();
+        let result: [u8; 20] = std::mem::zeroed();
+        for i in 0usize..20 {
+            result[i] = (self._state[i / 4] >> (24 - 8 * (i % 4))) as u8;
+        }
+        result
+    }
+
+    mixin BlockHash<Sha1>;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_known_hashes() {
+        for (text, expected) in [
+            ("", "da39a3ee5e6b4b0d3255bfef95601890afd80709"),
+            ("abc", "a9993e364706816aba3e25717850c26c9cd0d89d"),
+            ("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", "84983e441c3bd26ebaae4aa1f95129e5e54670f1")
+        ] {
+            assert_eq!(digest::hex(&Sha1::hash(text)).as_slice(), expected);
+        }
+    }
+}

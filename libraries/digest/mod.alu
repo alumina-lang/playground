@@ -1,0 +1,108 @@
+#![docs(no_index)]
+
+//! Hash functions, and encodings for what comes out of them
+//!
+//! All hash functions are used the same way:
+//!
+//! ```
+//! use digest::sha256::Sha256;
+//! use digest::hex;
+//!
+//! let hash = Sha256::new();
+//! hash.update("ab");
+//! hash.update("c");
+//!
+//! let text = hex(&hash.finish());
+//! defer text.free();
+//! assert_eq!(text[..8] as &[u8], "ba7816bf");
+//! ```
+//!
+//! [sha1] is only here for protocols that need it, such as WebSocket. It is not safe for anything
+//! else.
+
+use std::string::StringBuf;
+
+/// The bytes as hexadecimal digits
+fn hex(bytes: &[u8]) -> StringBuf {
+    let digits = "0123456789abcdef";
+    let result = StringBuf::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        result.push(digits[(byte >> 4) as usize]);
+        result.push(digits[(byte & 15) as usize]);
+    }
+    result
+}
+
+/// Whether two slices are the same, in a time that does not tell how much of them is.
+fn equals_constant_time(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let difference = 0u8;
+    for i in 0usize..a.len() {
+        difference |= a[i] ^ b[i];
+    }
+    difference == 0
+}
+
+/// A block-wise hash function
+///
+/// The implementation has the state and [compress]. This has the rest of it: Merkle–Damgård with
+/// blocks of 64 bytes, and the length in bits at the end (big endian).
+protocol BlockHash<Self> {
+    /// Mix a block of 64 bytes into the state.
+    fn compress(self: &mut Self, block: &[u8]);
+
+    /// Add bytes to what is hashed.
+    fn update(self: &mut Self, bytes: &[u8]) {
+        self._len += bytes.len() as u64;
+
+        if self._buffered > 0 {
+            let room = 64 - self._buffered;
+            let n = if bytes.len() < room { bytes.len() } else { room };
+            self._buffer[self._buffered..self._buffered + n].copy_from_slice(bytes[..n]);
+            self._buffered += n;
+            bytes = bytes[n..];
+            if self._buffered < 64 {
+                return;
+            }
+            let block = self._buffer;
+            self.compress(&block);
+            self._buffered = 0;
+        }
+        while bytes.len() >= 64 {
+            self.compress(bytes[..64]);
+            bytes = bytes[64..];
+        }
+        self._buffer[..bytes.len()].copy_from_slice(bytes);
+        self._buffered = bytes.len();
+    }
+
+    fn _pad(self: &mut Self) {
+        let bits = self._len * 8;
+        self.update(&[0x80u8]);
+        while self._buffered != 56 {
+            self.update(&[0u8]);
+        }
+        let len: [u8; 8] = std::mem::zeroed();
+        for i in 0usize..8 {
+            len[i] = (bits >> (56 - i * 8)) as u8;
+        }
+        self.update(&len);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_hex() {
+        assert_eq!(hex(&[0u8, 0x1f, 0xff]).as_slice(), "001fff");
+    }
+
+    #[test]
+    fn test_equals_constant_time() {
+        assert!(equals_constant_time("abc", "abc"));
+        assert!(!equals_constant_time("abc", "abd"));
+        assert!(!equals_constant_time("abc", "ab"));
+    }
+}

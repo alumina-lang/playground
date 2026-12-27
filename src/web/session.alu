@@ -1,0 +1,290 @@
+//! One run of a program: between whoever asked for it and the runner that does it
+
+use std::string::{StringBuf, contains};
+use std::time::Instant;
+use std::fmt::format;
+use json::JsonValue;
+use json::builder::object;
+use http::websocket::WebSocket;
+use http::websocket::Kind as FrameKind;
+use wire::{Channel, Kind};
+use web::jobs::Transcript;
+use web::runners::Runners;
+use runner::{string_field, number_field};
+
+/// How long somebody waits for a runner at most, in seconds
+const MAX_WAIT: f64 = 60.0;
+/// The runners have limits of their own, which are lower. This is for one that is stuck.
+const MAX_SECONDS: f64 = 260.0;
+/// How much waits to be sent to a slow client before the runner has to wait too
+const MAX_PENDING: usize = 1 << 20;
+
+/// What there is to say to whoever wants a program to run
+///
+/// With a WebSocket, that is said right away. Without one, there is only [transcript] in the end.
+struct Session {
+    socket: Option<WebSocket>,
+    transcript: Transcript,
+    /// The last event with something that was asked for, such as assembly
+    artifact: StringBuf,
+    /// Why it did not work out, if it did not
+    error: &[u8],
+    _runner: StringBuf,
+    /// What was typed before there was a runner, as it will be sent to it
+    _early: StringBuf,
+}
+
+impl Session {
+    fn new(socket: Option<WebSocket>) -> Session {
+        Session {
+            socket: socket,
+            transcript: Transcript::new(),
+            artifact: StringBuf::new(),
+            error: "",
+            _runner: StringBuf::new(),
+            _early: StringBuf::new(),
+        }
+    }
+
+    /// Whether nobody is there any more
+    fn is_abandoned(self: &Session) -> bool {
+        self.socket.is_some() && self.socket._inner.closed
+    }
+
+    /// Wait for the first message, which says what to do.
+    fn receive_job(self: &mut Session) -> Option<JsonValue> {
+        let socket = &self.socket._inner;
+        let started = Instant::now();
+        while !socket.closed && started.elapsed().total_secs() < 10.0 {
+            socket.receive(1.0);
+            let message = socket.next();
+            if message.is_some() {
+                return JsonValue::parse(message.unwrap().payload).get();
+            }
+        }
+        Option::none()
+    }
+
+    fn tell(self: &mut Session, event: JsonValue) {
+        if self.socket.is_some() {
+            let text = format!("{}", event).unwrap();
+            self.socket._inner.send(FrameKind::Text, text[..]);
+            text.free();
+        }
+        event.free();
+    }
+
+    fn fail(self: &mut Session, message: &[u8]) {
+        self.error = message;
+        self.tell(object!(("type", "error"), ("message", message)));
+    }
+
+    /// Wait for a runner, and have it do the job. `stdin` is the input if nobody can type any.
+    ///
+    /// Returns whether it was done. If not, [error] says why.
+    fn run(self: &mut Session, runners: &mut Runners, job: &JsonValue, request: &JsonValue, stdin: &[u8]) -> bool {
+        let channel = self._wait_for_runner(runners);
+        if channel.is_none() {
+            return false;
+        }
+        let channel = channel.unwrap();
+        defer channel.free();
+
+        // The size of the terminal is not a part of the job, but the runner has to know.
+        let job_text = format!("{}", job).unwrap();
+        defer job_text.free();
+        let text = format!(
+            "{},\"rows\":{},\"cols\":{}}}", std::string::trim_suffix(job_text[..], "}"),
+            number_field(request, "rows", 24, 1, 500), number_field(request, "cols", 80, 1, 500)
+        ).unwrap();
+        channel.send(Kind::Json, text[..]);
+        text.free();
+
+        channel.send_encoded(self._early[..]);
+        if self.socket.is_none() {
+            if stdin.len() > 0 {
+                channel.send(Kind::Data, stdin);
+            }
+            // (Control-D, which is the end of the input in a terminal)
+            channel.send(Kind::Data, "\x04");
+        }
+        self._relay(&channel)
+    }
+
+    fn _wait_for_runner(self: &mut Session, runners: &mut Runners) -> Option<Channel> {
+        let ticket = runners.join();
+        if ticket.is_none() {
+            self.fail("Too many programs are waiting to run. Please try again in a moment.");
+            return Option::none();
+        }
+        let ticket = ticket.unwrap();
+        defer runners.leave(ticket);
+
+        let started = Instant::now();
+        let told = 0usize;
+        while started.elapsed().total_secs() < MAX_WAIT {
+            let position = runners.position(ticket);
+            if position == 0 {
+                let channel = runners.connect(&self._runner);
+                if channel.is_some() {
+                    return channel;
+                }
+            }
+            // Nobody has to know if it takes no time.
+            if position + 1 != told && started.elapsed().total_secs() > 0.3 {
+                told = position + 1;
+                self.tell(object!(("type", "queued"), ("position", told as i32)));
+            }
+
+            if self.socket.is_some() {
+                self.socket._inner.receive(0.1);
+                self._take_messages(&self._early);
+                if self.is_abandoned() {
+                    return Option::none();
+                }
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        self.fail("All runners are busy. Please try again in a moment.");
+        Option::none()
+    }
+
+    /// Pass on everything in both directions, until the runner is done.
+    fn _relay(self: &mut Session, channel: &mut Channel) -> bool {
+        let started = Instant::now();
+        let last_ping = Instant::now();
+        let is_done = false;
+
+        while !channel.closed {
+            if started.elapsed().total_secs() > MAX_SECONDS {
+                self.fail("The program took too long.");
+                return false;
+            }
+
+            let polls = [
+                libc::pollfd { fd: channel.fd, events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 },
+            ];
+            if channel.pending() > 0 {
+                polls[0].events |= libc::POLLOUT;
+            }
+            if self.socket.is_some() {
+                let socket = &self.socket._inner;
+                polls[1].fd = socket.fd;
+                if socket.pending() > 0 {
+                    polls[1].events |= libc::POLLOUT;
+                }
+                if socket.pending() > MAX_PENDING {
+                    polls[0].events &= ~libc::POLLIN;
+                }
+                if channel.pending() > MAX_PENDING {
+                    polls[1].events &= ~libc::POLLIN;
+                }
+            }
+            libc::poll(&polls[0], 2, 1000);
+
+            if polls[0].revents & libc::POLLOUT != 0 {
+                channel.flush();
+            }
+            if polls[0].revents & ~libc::POLLOUT != 0 {
+                channel.receive();
+                loop {
+                    let message = channel.next();
+                    if message.is_none() {
+                        break;
+                    }
+                    is_done = self._pass_on(&message._inner) || is_done;
+                }
+            }
+
+            if self.socket.is_some() {
+                let socket = &self.socket._inner;
+                if polls[1].revents & libc::POLLOUT != 0 {
+                    socket.flush();
+                }
+                if polls[1].revents & ~libc::POLLOUT != 0 {
+                    socket.receive(0.0);
+                    let messages = StringBuf::new();
+                    self._take_messages(&messages);
+                    channel.send_encoded(messages[..]);
+                    messages.free();
+                }
+                if socket.closed {
+                    // The runner stops when the connection is closed.
+                    return false;
+                }
+                if last_ping.elapsed().total_secs() > 20.0 {
+                    socket.ping();
+                    last_ping = Instant::now();
+                }
+            }
+        }
+
+        if !is_done && self.error.len() == 0 {
+            self.fail("The connection to the runner was lost. Please try again.");
+        }
+        is_done
+    }
+
+    /// Take what was received, and append it as it is to be sent to a runner.
+    fn _take_messages(self: &mut Session, out: &mut StringBuf) {
+        loop {
+            let message = self.socket._inner.next();
+            if message.is_none() {
+                break;
+            }
+            let message = message.unwrap();
+            if out.len() > MAX_PENDING {
+                self.socket._inner.close(http::websocket::CLOSE_TOO_LARGE);
+                break;
+            }
+            wire::append(out, if message.kind == FrameKind::Text { Kind::Json } else { Kind::Data }, message.payload);
+        }
+    }
+
+    /// Handle a message from the runner. Returns whether it is one that could be the last.
+    fn _pass_on(self: &mut Session, message: &wire::Message) -> bool {
+        if message.kind == Kind::Data {
+            self.transcript.output.extend_from_slice(message.payload);
+            if self.socket.is_some() {
+                self.socket._inner.send(FrameKind::Binary, message.payload);
+            }
+            return false;
+        }
+
+        if self.socket.is_some() {
+            self.socket._inner.send(FrameKind::Text, message.payload);
+        }
+        let event = JsonValue::parse(message.payload);
+        if event.is_err() {
+            return false;
+        }
+        let event = event.unwrap();
+        defer event.free();
+        switch string_field(&event, "type", "") {
+            "compiled" => _replace(&self.transcript.compiled, message.payload),
+            "exited" => _replace(&self.transcript.exited, message.payload),
+            "artifact" => _replace(&self.artifact, message.payload),
+            "error" => self.error = "The runner has a problem. This is not your fault.",
+            _ => return false
+        }
+        true
+    }
+
+    /// @ std::mem::Freeable::free
+    fn free(self: &mut Session) {
+        if self.socket.is_some() {
+            self.socket._inner.free();
+        }
+        self.transcript.free();
+        self.artifact.free();
+        self._runner.free();
+        self._early.free();
+    }
+}
+
+fn _replace(buf: &mut StringBuf, text: &[u8]) {
+    buf.clear();
+    buf.extend_from_slice(text);
+}
