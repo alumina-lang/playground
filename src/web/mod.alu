@@ -13,7 +13,7 @@
 //! | `GET /api/config` | what this playground can do |
 //! | `GET /healthz` | whether the server is alive |
 
-use std::string::{StringBuf, starts_with, split, trim, trim_prefix, rsplit_once, split_once};
+use std::string::{StringBuf, starts_with, ends_with, split, trim, trim_prefix, rsplit_once, split_once};
 use std::fmt::format;
 use std::time::Instant;
 use std::collections::Vector;
@@ -353,7 +353,7 @@ fn share_document(
     use std::fmt::write;
 
     let document = StringBuf::from_slice("{\"version\":1");
-    for name in ["source", "action", "opt", "debug", "args"] {
+    for name in ["source", "action", "opt", "debug", "library", "args"] {
         let _ = write!(&document, ",\"{}\":{}", name, field(job, name).unwrap());
     }
 
@@ -378,15 +378,22 @@ fn share_document(
         }
         document.extend_from_slice(",\"result\":{");
         for name in ["compiled", "exited", "output"] {
-            let _ = write!(
-                &document, "{}\"{}\":{}",
-                if name == "compiled" { "" } else { "," }, name, field(result, name).unwrap()
-            );
+            _write_string_field(&document, result, name);
         }
         document.push('}');
     }
     document.push('}');
     Result::ok(document)
+}
+
+/// Add a field to an object that is not complete yet, also if it is missing or not a string.
+fn _write_string_field(document: &mut StringBuf, object: &JsonValue, name: &[u8]) {
+    use std::fmt::write;
+
+    let value = JsonValue::string(StringBuf::from_slice(string_field(object, name, "")));
+    defer value.free();
+    let separator: &[u8] = if document[..].ends_with("{") { "" } else { "," };
+    let _ = write!(document, "{}\"{}\":{}", separator, name, &value);
 }
 
 /// The address of a client, given how many proxies are to be believed.
@@ -462,7 +469,7 @@ mod tests {
         let document = share_document(&job, Option::none(), "secret").unwrap();
         assert_eq!(
             document[..] as &[u8],
-            "{\"version\":1,\"source\":\"fn main() {}\",\"action\":\"run\",\"opt\":\"0\",\"debug\":true,\"args\":[]}"
+            "{\"version\":1,\"source\":\"fn main() {}\",\"action\":\"run\",\"opt\":\"0\",\"debug\":true,\"library\":false,\"args\":[]}"
         );
 
         let transcript = Transcript::new();
@@ -473,6 +480,10 @@ mod tests {
         );
         assert!(share_document(&job, Option::some(&result as &JsonValue), "secret").is_ok());
         assert!(share_document(&job, Option::some(&result as &JsonValue), "other").is_err());
+        // (What is empty can also be missing.)
+        result = object!(("compiled", 1), ("output", "aGk="), ("signature", signature[..] as &[u8]));
+        document = share_document(&job, Option::some(&result as &JsonValue), "secret").unwrap();
+        assert!(document[..].ends_with(",\"result\":{\"compiled\":\"\",\"exited\":\"\",\"output\":\"aGk=\"}}"));
         result = object!(("compiled", ""), ("exited", ""), ("output", "aG8="), ("signature", signature[..] as &[u8]));
         assert!(share_document(&job, Option::some(&result as &JsonValue), "secret").is_err());
     }

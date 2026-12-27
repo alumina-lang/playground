@@ -1,0 +1,114 @@
+import type { Diagnostic } from "./analyzer/types";
+import { renderDiagnostic } from "./editor/intelligence";
+import { describeOutcome, duration, readProblems, size, type Outcome, type Result } from "./run/job";
+import { Terminal } from "./run/terminal";
+import { element, find } from "./ui/dom";
+
+/** What a program has to say: messages of the compiler, its own output, and how it ended */
+export class Output {
+  readonly terminal: Terminal;
+  private readonly welcome = find("welcome");
+  private readonly problems = find("problems");
+  private readonly outcome = find("outcome");
+  private readonly terminalElement = find("terminal");
+  private readonly decoder = new TextDecoder();
+  private compiled?: Outcome;
+  /** What the program has printed, to find out about its tests */
+  private text = "";
+
+  constructor(
+    private readonly onProblem: (diagnostic: Diagnostic) => void,
+    private readonly onTest: (name: string, isGood: boolean) => void,
+    onInput: (text: string) => void,
+    onResize: (rows: number, cols: number) => void,
+  ) {
+    this.terminal = new Terminal(this.terminalElement, onInput, onResize);
+  }
+
+  /** Get ready for a program. */
+  start(): void {
+    this.welcome.hidden = true;
+    this.problems.replaceChildren();
+    this.outcome.hidden = true;
+    this.terminalElement.hidden = false;
+    this.compiled = undefined;
+    this.text = "";
+    this.terminal.start();
+  }
+
+  showCompiled(source: string, outcome: Outcome, isOnlyCheck: boolean): Diagnostic[] {
+    this.compiled = outcome;
+    const { diagnostics, other } = readProblems(source, outcome);
+    const hasFailed = outcome.code !== 0 || outcome.reason !== null;
+    this.showProblems(diagnostics, hasFailed || isOnlyCheck);
+    if (other) this.problems.append(element("pre", { class: "compiler-output" }, other));
+    if (hasFailed) {
+      this.terminalElement.hidden = true;
+      if (outcome.reason || outcome.signal !== null) this.end(false, `The compiler: ${describeOutcome(outcome).text}`);
+      else {
+        const errors = diagnostics.filter(({ level }) => level === "error").length;
+        this.end(false, errors ? `Not compiled: ${errors} ${errors === 1 ? "error" : "errors"}` : "Not compiled", duration(outcome.seconds));
+      }
+    } else if (isOnlyCheck) {
+      this.terminalElement.hidden = true;
+      this.end(true, diagnostics.length ? "It compiles, with warnings" : "No problems", duration(outcome.seconds));
+    }
+    return diagnostics;
+  }
+
+  private showProblems(diagnostics: Diagnostic[], isOpen: boolean): void {
+    if (diagnostics.length === 0) return;
+    const list = element("ol", { class: "problem-list" });
+    for (const diagnostic of diagnostics) {
+      const button = element("button", {
+        class: `problem problem-${diagnostic.level}`,
+        disabled: !diagnostic.range,
+        onclick: () => this.onProblem(diagnostic),
+      }, element("span", { class: "problem-place" }, diagnostic.range ? `${diagnostic.line}:${diagnostic.column}` : diagnostic.place ?? ""),
+      renderDiagnostic(diagnostic));
+      list.append(element("li", {}, button));
+    }
+    if (isOpen) this.problems.append(list);
+    else {
+      const count = `${diagnostics.length} ${diagnostics.length === 1 ? "warning" : "warnings"}`;
+      this.problems.append(element("details", {}, element("summary", {}, count), list));
+    }
+  }
+
+  write(data: Uint8Array<ArrayBuffer>): void {
+    this.terminal.write(data);
+    // eslint-disable-next-line no-control-regex
+    this.text = (this.text + this.decoder.decode(data, { stream: true })).replace(/\x1b\[[\d;]*m/g, "").slice(-8192);
+    for (const [, name, result] of this.text.matchAll(/^test (\S+) \.\.\. (ok|FAILED)/gm)) this.onTest(name, result === "ok");
+    // (What is left is the current line.)
+    this.text = this.text.slice(this.text.lastIndexOf("\n") + 1);
+  }
+
+  showExited(outcome: Outcome): void {
+    const { isGood, text } = describeOutcome(outcome);
+    this.end(
+      isGood, text, `ran for ${duration(outcome.seconds)}`, size(outcome.memory),
+      this.compiled && `compiled in ${duration(this.compiled.seconds)}`,
+    );
+  }
+
+  end(isGood: boolean, text: string, ...details: (string | undefined)[]): void {
+    this.terminal.setActive(false);
+    this.outcome.hidden = false;
+    this.outcome.className = isGood ? "good" : "bad";
+    this.outcome.replaceChildren(
+      element("strong", {}, text),
+      ...details.filter(Boolean).map((detail) => element("span", {}, detail)),
+    );
+  }
+
+  /** Show what somebody else's program has done. */
+  replay(result: Result): void {
+    this.start();
+    if (result.compiled) this.showCompiled(result.job.source, JSON.parse(result.compiled) as Outcome, result.job.action === "check");
+    this.write(result.output);
+    if (result.exited) this.showExited(JSON.parse(result.exited) as Outcome);
+    this.terminal.setActive(false);
+    this.outcome.append(element("span", { class: "recorded" }, "from whoever has shared this"));
+  }
+}

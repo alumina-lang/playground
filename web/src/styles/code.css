@@ -1,0 +1,542 @@
+/* The colors of code, which are those of the documentation */
+
+:root {
+  --code-keyword: #2267e9;
+  --code-control: #af00db;
+  --code-function: #795e26;
+  --code-type: #267f99;
+  --code-constant: #0070c1;
+  --code-variable: #001080;
+  --code-number: #098658;
+  --code-string: #a31515;
+  --code-comment: #767676;
+  --code-doc: #5c7a5c;
+  --code-text: #333333;
+  --code-line: #f5f7fa;
+  --code-selection: #cfe3f7;
+  --code-occurrence: #e6eef7;
+  --tint-strength: 11%;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --code-keyword: #7aa9f7;
+    --code-control: #cf8ef4;
+    --code-function: #dcc98a;
+    --code-type: #5cc3dc;
+    --code-constant: #6fc1ff;
+    --code-variable: #b3cdf5;
+    --code-number: #8fd3a8;
+    --code-string: #e59a86;
+    --code-comment: #868b90;
+    --code-doc: #8fae8f;
+    --code-text: #d6d8da;
+    --code-line: #232629;
+    --code-selection: #34495e;
+    --code-occurrence: #2f3b48;
+    --tint-strength: 13%;
+  }
+}
+
+:root[data-theme="dark"] {
+  --code-keyword: #7aa9f7;
+  --code-control: #cf8ef4;
+  --code-function: #dcc98a;
+  --code-type: #5cc3dc;
+  --code-constant: #6fc1ff;
+  --code-variable: #b3cdf5;
+  --code-number: #8fd3a8;
+  --code-string: #e59a86;
+  --code-comment: #868b90;
+  --code-doc: #8fae8f;
+  --code-text: #d6d8da;
+  --code-line: #232629;
+  --code-selection: #34495e;
+  --code-occurrence: #2f3b48;
+  --tint-strength: 13%;
+}
+
+.tok-comment { color: var(--code-comment); }
+.tok-doc { color: var(--code-doc); }
+.tok-keyword, .tok-atom { color: var(--code-keyword); }
+.tok-control { color: var(--code-control); }
+.tok-string { color: var(--code-string); }
+.tok-number { color: var(--code-number); }
+.tok-type, .tok-namespace { color: var(--code-type); }
+.tok-function, .tok-macro { color: var(--code-function); }
+.tok-constant { color: var(--code-constant); }
+.tok-variable, .tok-parameter { color: var(--code-variable); }
+.tok-meta { color: var(--code-comment); }
+.tok-punctuation, .tok-operator { color: var(--code-text); }
+
+/* What the compiler says that they are. (There can be a span of the other kind around it or in it.) */
+.name-module, .name-module *, .name-struct, .name-struct *, .name-enum, .name-enum *, .name-protocol, .name-protocol *,
+.name-type-alias, .name-type-alias *, .name-type-parameter, .name-type-parameter *, .name-builtin-type,
+.name-builtin-type * { color: var(--code-type); }
+.name-protocol, .name-type-parameter { font-style: italic; }
+.name-function, .name-function *, .name-method, .name-method *, .name-macro, .name-macro * { color: var(--code-function); }
+.name-enum-variant, .name-enum-variant *, .name-const, .name-const * { color: var(--code-constant); }
+.name-static, .name-static *, .name-variable, .name-variable *, .name-parameter, .name-parameter *,
+.name-macro-parameter, .name-macro-parameter *, .name-field, .name-field * { color: var(--code-variable); }
+.name-static { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentcolor 45%, transparent); }
+
+/* -- The editor -- */
+
+.cm-editor {
+  height: 100%;
+  color: var(--code-text);
+  background: var(--paper);
+  font-size: 13.5px;
+}
+
+.cm-editor.cm-focused {
+  outline: none;
+}
+
+.cm-editor .cm-scroller {
+  font-family: var(--mono);
+  line-height: 1.55;
+  letter-spacing: 0;
+  overscroll-behavior: contain;
+}
+
+.cm-editor .cm-content {
+  padding: 8px 0 40vh;
+  caret-color: var(--text);
+}
+
+.cm-editor .cm-line {
+  padding: 0 12px 0 6px;
+}
+
+.cm-editor .cm-cursor {
+  border-left: 2px solid var(--text);
+}
+
+.cm-editor .cm-gutters {
+  color: color-mix(in srgb, var(--faint) 75%, transparent);
+  background: var(--paper);
+  border: 0;
+  user-select: none;
+}
+
+.cm-editor .cm-lineNumbers .cm-gutterElement {
+  min-width: 34px;
+  padding: 0 4px 0 6px;
+}
+
+.cm-editor .cm-foldGutter .cm-gutterElement {
+  width: 14px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.cm-foldGutter [title="Fold line"] {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.cm-gutters:hover [title="Fold line"] {
+  opacity: 1;
+}
+
+.cm-editor .cm-foldPlaceholder {
+  padding: 0 6px;
+  border: 0;
+  color: var(--faint);
+  background: var(--hover);
+}
+
+.cm-editor .cm-activeLine {
+  background: var(--code-line);
+}
+
+.cm-editor .cm-activeLineGutter {
+  color: var(--text);
+  background: var(--code-line);
+}
+
+.cm-editor.cm-editor .cm-selectionBackground,
+.cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
+.cm-editor .cm-content ::selection {
+  background: var(--code-selection);
+}
+
+/* (The selection is drawn behind the lines.) */
+.cm-editor.cm-focused .cm-activeLine {
+  background: color-mix(in srgb, var(--faint) 7%, transparent);
+}
+
+.cm-editor .cm-matchingBracket,
+.cm-editor.cm-focused .cm-matchingBracket {
+  background: none;
+  outline: 1px solid color-mix(in srgb, var(--faint) 60%, transparent);
+}
+
+.cm-editor.cm-focused .cm-nonmatchingBracket {
+  background: var(--bad-fill);
+}
+
+.cm-editor .cm-selectionMatch,
+.occurrence {
+  background: var(--code-occurrence);
+  border-radius: 2px;
+}
+
+.cm-editor .cm-searchMatch {
+  background: color-mix(in srgb, #e6c94a 45%, transparent);
+}
+
+.cm-editor .cm-searchMatch-selected {
+  background: color-mix(in srgb, #e68a1a 55%, transparent);
+}
+
+.is-linking [class*="name-"]:hover {
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.type-hint {
+  padding: 0 3px;
+  border-radius: 3px;
+  color: var(--faint);
+  background: color-mix(in srgb, var(--faint) 9%, transparent);
+  font-size: 0.88em;
+  opacity: 0.85;
+}
+
+.no-type-hints .type-hint {
+  display: none;
+}
+
+.cm-editor .cm-run-gutter {
+  width: 20px;
+}
+
+.run-marker {
+  display: block;
+  width: 18px;
+  height: 100%;
+  min-height: 0;
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.run-marker::before {
+  display: block;
+  width: 9px;
+  height: 10px;
+  margin: auto;
+  background: var(--good);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  content: "";
+  opacity: 0.75;
+}
+
+.run-marker:hover {
+  background: none;
+}
+
+.run-marker:hover::before {
+  opacity: 1;
+  scale: 1.2;
+}
+
+.run-marker.passed::before {
+  width: 12px;
+  height: 10px;
+  clip-path: polygon(0 55%, 14% 38%, 38% 66%, 86% 6%, 100% 20%, 40% 100%);
+}
+
+.run-marker.failed::before {
+  width: 10px;
+  height: 10px;
+  background: var(--bad);
+  clip-path: polygon(18% 0, 50% 34%, 82% 0, 100% 18%, 66% 50%, 100% 82%, 82% 100%, 50% 66%, 18% 100%, 0 82%, 34% 50%, 0 18%);
+}
+
+/* -- Problems in the editor -- */
+
+.cm-editor .cm-lintRange-error,
+.cm-editor .cm-lintRange-warning,
+.cm-editor .cm-lintRange-info {
+  padding-bottom: 0;
+  background: none;
+  text-decoration: underline wavy 1px;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: none;
+}
+
+.cm-editor .cm-lintRange-error { text-decoration-color: var(--bad); }
+.cm-editor .cm-lintRange-warning { text-decoration-color: var(--warning); }
+.cm-editor .cm-lintRange-info { text-decoration-color: var(--link); }
+
+.cm-editor .unused,
+.cm-editor .unused * {
+  opacity: 0.75;
+}
+
+.cm-editor .cm-lintPoint::after {
+  border-bottom-color: var(--bad);
+}
+
+.cm-tooltip .cm-diagnostic {
+  max-width: 560px;
+  padding: 8px 12px;
+  border-left: 3px solid;
+  font: 13.5px/1.45 var(--sans);
+}
+
+.cm-tooltip .cm-diagnostic-error { border-left-color: var(--bad); }
+.cm-tooltip .cm-diagnostic-warning { border-left-color: var(--warning); }
+
+.cm-tooltip .cm-diagnosticAction {
+  min-height: 26px;
+  margin: 8px 6px 0 0;
+  padding: 0 10px;
+  border-radius: 3px;
+  color: var(--on-accent);
+  background: var(--accent);
+  font: 13px var(--sans);
+}
+
+.cm-tooltip .cm-diagnosticAction u {
+  text-decoration: none;
+}
+
+/* -- What appears next to code -- */
+
+.cm-editor .cm-tooltip {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  z-index: 40;
+}
+
+.info {
+  max-width: min(580px, calc(100vw - 32px));
+  max-height: min(360px, 50vh);
+  overflow: auto;
+  padding: 9px 12px;
+  font: 13.5px/1.45 var(--sans);
+}
+
+.info-code {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.info-path {
+  margin-top: 3px;
+  color: var(--faint);
+  font-size: 12.5px;
+}
+
+.info-link {
+  display: inline-block;
+  margin-top: 6px;
+}
+
+.info-call strong {
+  color: var(--link);
+}
+
+.info-rename {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px;
+  color: var(--faint);
+}
+
+.info-rename .invalid {
+  border-color: var(--bad);
+}
+
+.markdown > * {
+  margin: 8px 0 0;
+}
+
+.markdown h4 {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.markdown pre {
+  padding: 7px 9px;
+  overflow-x: auto;
+  background: var(--sunken);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.markdown ul {
+  padding-left: 18px;
+}
+
+.markdown code,
+.diagnostic-text code {
+  padding: 0 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--faint) 13%, transparent);
+  font-size: 0.93em;
+  font-weight: 400;
+}
+
+.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul {
+  max-height: min(300px, 40vh);
+  min-width: 260px;
+  max-width: min(640px, calc(100vw - 24px));
+  font: 13px/1.5 var(--mono);
+}
+
+.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px 3px 7px;
+}
+
+.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
+  color: var(--text);
+  background: var(--code-selection);
+}
+
+.cm-editor .cm-completionMatchedText {
+  color: var(--link);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.cm-editor .cm-completionDetail {
+  flex: 1;
+  margin-left: 6px;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 12px;
+  font-style: normal;
+  text-align: right;
+  text-overflow: ellipsis;
+}
+
+.cm-editor .cm-tooltip.cm-completionInfo {
+  width: max-content;
+  max-width: min(460px, 60vw);
+  padding: 0;
+}
+
+/* A letter for what it is */
+.kind {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 3px;
+  color: var(--kind, var(--faint));
+  background: color-mix(in srgb, var(--kind, var(--faint)) 15%, transparent);
+  font: 600 11px/1 var(--mono);
+}
+
+.kind::before { content: "·"; }
+.kind-function::before, .kind-method::before { content: "f"; }
+.kind-macro::before { content: "!"; }
+.kind-struct::before { content: "S"; }
+.kind-enum::before { content: "E"; }
+.kind-protocol::before { content: "P"; }
+.kind-type-alias::before, .kind-type-parameter::before, .kind-builtin-type::before { content: "T"; }
+.kind-module::before { content: "m"; }
+.kind-const::before, .kind-enum-variant::before, .kind-static::before { content: "c"; }
+.kind-variable::before, .kind-parameter::before { content: "x"; }
+.kind-field::before { content: "."; }
+.kind-keyword::before { content: "k"; }
+.kind-function, .kind-method, .kind-macro { --kind: var(--code-function); }
+.kind-struct, .kind-enum, .kind-protocol, .kind-type-alias, .kind-type-parameter, .kind-builtin-type,
+.kind-module { --kind: var(--code-type); }
+.kind-const, .kind-enum-variant, .kind-static { --kind: var(--code-constant); }
+.kind-variable, .kind-parameter, .kind-field { --kind: var(--code-keyword); }
+.kind-keyword { --kind: var(--code-control); }
+
+/* -- Searching -- */
+
+.cm-editor .cm-panels {
+  color: var(--text);
+  background: var(--sunken);
+  border-color: var(--line);
+}
+
+.cm-editor .cm-panel.cm-search {
+  padding: 8px 30px 8px 10px;
+  font: 13px var(--sans);
+}
+
+.cm-editor .cm-panel.cm-search input:not([type="checkbox"]) {
+  min-height: 28px;
+  margin: 2px 6px 2px 0;
+  font-size: 13px;
+}
+
+.cm-editor .cm-panel .cm-button {
+  min-height: 28px;
+  margin: 2px 4px 2px 0;
+  background: var(--raised);
+  border-color: var(--line);
+  border-radius: 3px;
+  color: var(--text);
+  font: 13px var(--sans);
+}
+
+.cm-editor .cm-panel.cm-search [name="close"] {
+  min-height: 26px;
+  padding: 0 8px;
+  color: var(--text);
+  font-size: 18px;
+}
+
+/* -- Lines that belong together -- */
+
+.tint-0 { --tint: #e0a030; }
+.tint-1 { --tint: #3f8fe0; }
+.tint-2 { --tint: #55b04a; }
+.tint-3 { --tint: #d05fb0; }
+.tint-4 { --tint: #2fb0b0; }
+.tint-5 { --tint: #e07050; }
+.tint-6 { --tint: #8570e0; }
+.tint-7 { --tint: #a0a83a; }
+
+.cm-editor .cm-line.tint {
+  background: color-mix(in srgb, var(--tint) var(--tint-strength), transparent);
+}
+
+.cm-editor .cm-line.linked {
+  background: color-mix(in srgb, var(--tint, var(--faint)) calc(var(--tint-strength) * 2.6), transparent);
+}
+
+@media (max-width: 899px) {
+  /* (With anything smaller, Safari zooms in.) */
+  #editor .cm-content {
+    font-size: max(14px, 1em);
+  }
+
+  .cm-editor .cm-foldGutter {
+    display: none !important;
+  }
+
+  .cm-editor .cm-lineNumbers .cm-gutterElement {
+    min-width: 26px;
+  }
+}
+
+@media (max-width: 899px) and (hover: none) {
+  #editor .cm-content,
+  input:not([type="checkbox"]) {
+    font-size: 16px;
+  }
+}

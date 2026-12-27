@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <title>Alumina Playground</title>
+    <meta name="description" content="Write, run and share Alumina programs in your browser." />
+    <meta property="og:title" content="Alumina Playground" />
+    <meta property="og:description" content="Write, run and share Alumina programs in your browser." />
+    <meta property="og:image" content="/android-chrome-512x512.png" />
+    <meta name="theme-color" content="#f0f0f0" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#26282b" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" href="/logo.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.json" />
+    <script src="/theme.js"></script>
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body data-view="code">
+    <header id="bar">
+      <a id="brand" href="/" title="Start afresh">
+        <svg viewBox="8 2 84 95" width="26" height="29" aria-hidden="true">
+          <path d="M42.35 6.98 12.84 86.25h17.37l-2.06 6.77H71.8l-2.01-6.77h17.36L57.48 6.98Zm7.57 20.04 16.56 49.64H33.46Z" />
+        </svg>
+        <span class="brand-name">Alumina</span><span class="brand-what">Playground</span>
+      </a>
+      <div class="group">
+        <span class="split-button">
+          <button id="run" class="primary"><span class="icon"></span><span id="run-label">Run</span></button>
+          <button id="run-menu" class="primary" aria-label="More ways to run" aria-haspopup="menu"></button>
+        </span>
+        <button id="profile" aria-haspopup="menu" title="How it is compiled"></button>
+      </div>
+      <button id="examples" aria-haspopup="dialog">Examples</button>
+      <span class="space"></span>
+      <button id="share" title="Get a link to this program">Share</button>
+      <a class="button wide-only" href="https://docs.alumina-lang.net/" target="_blank" rel="noopener">Documentation</a>
+      <button id="more" class="quiet" aria-haspopup="menu" aria-label="Settings and more"></button>
+    </header>
+
+    <main id="panes">
+      <section id="code" aria-label="Program">
+        <div id="files" role="tablist" hidden></div>
+        <div id="editor"></div>
+        <div id="viewer" hidden></div>
+      </section>
+      <div id="divider" role="separator" tabindex="0" aria-label="Size of the panes"></div>
+      <section id="results" aria-label="Results">
+        <div class="tabs">
+          <nav id="views" role="tablist">
+            <button role="tab" data-view="output">Output</button>
+            <button role="tab" data-view="asm">Assembly</button>
+            <button role="tab" data-view="llvm-ir">LLVM IR</button>
+          </nav>
+          <span class="space"></span>
+          <span id="progress" role="status"></span>
+        </div>
+        <div id="output" class="view">
+          <div id="welcome"></div>
+          <div id="problems"></div>
+          <div id="terminal" hidden></div>
+          <div id="outcome" hidden></div>
+        </div>
+        <div id="listing" class="view" hidden>
+          <div id="listing-tools"></div>
+          <div id="listing-message" hidden></div>
+          <div id="listing-editor"></div>
+        </div>
+      </section>
+    </main>
+
+    <div id="keys" hidden></div>
+
+    <footer id="status">
+      <button id="status-problems" title="Go to the next problem"></button>
+      <button id="status-message"></button>
+      <span class="space"></span>
+      <span id="status-position"></span>
+      <span id="status-version"></span>
+    </footer>
+
+    <nav id="mobile-views" role="tablist">
+      <button role="tab" data-view="code">Code</button>
+      <button role="tab" data-view="output">Output</button>
+      <button role="tab" data-view="asm">Assembly</button>
+      <button role="tab" data-view="llvm-ir">LLVM IR</button>
+    </nav>
+
+    <div id="toasts" role="status"></div>
+    <noscript>The playground does not work without JavaScript.</noscript>
+  </body>
+</html>
