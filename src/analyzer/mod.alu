@@ -1,0 +1,339 @@
+//! What the editor in the browser knows about programs
+//!
+//! This is the front half of the compiler (see `aluminac::analysis`), compiled to WebAssembly. The
+//! page calls the exported functions below, whose results are JSON.
+//!
+//! There is no way to undo an analysis. Instead, the page saves the memory of the module once the
+//! standard library is loaded, and puts it back before the next one. That takes no time compared to
+//! the analysis itself, and nothing has to be freed.
+
+use std::string::{StringBuf, split_once, starts_with, trim_suffix};
+use std::fmt::{Formatter, write, format};
+use std::collections::Vector;
+use aluminac::analysis::{Analysis, Name, Role, Target, TargetKind, complete_source, without_errors};
+use aluminac::ast::Span;
+use aluminac::cfg::CfgSet;
+use aluminac::diagnostics::{JsonString, LintAction};
+use aluminac::frontend::Frontend;
+use aluminac::target::Target as CompilerTarget;
+
+const FILE_NAME: &[u8] = "main.alu";
+
+static _front: Option<Frontend>;
+static _analysis: Option<Analysis>;
+static _result: StringBuf = StringBuf::new();
+
+/// The part of a program that is not analyzed because it cannot be parsed
+static _syntax_errors: Option<StringBuf>;
+
+/// Make room for something that the page will write.
+#[export]
+fn analyzer_allocate(len: usize) -> &mut u8 {
+    std::mem::slice::alloc::<u8>(len).as_ptr()
+}
+
+/// Load the standard library. `files` is the path and the contents of each file, one after another,
+/// all of which end with a zero byte.
+#[export]
+fn analyzer_start(files: &u8, len: usize) {
+    let cfg = CfgSet::new();
+    // (Programs are not run in the browser, but where the runners are.)
+    CompilerTarget::parse_foreign("x86_64-unknown-linux-gnu").unwrap().add_cfgs(&cfg);
+    cfg.add_flag("debug");
+    cfg.add_flag("threading");
+    cfg.add_flag("coroutines");
+    cfg.add_default("output_type", "executable");
+    _front = Option::some(Frontend::new(cfg, LintAction::Warn, true));
+
+    let front = &_front._inner;
+    let test_module: &[u8] = "";
+    let rest = std::mem::slice::from_raw(files, len);
+    while rest.len() > 0 {
+        let (path, after) = rest.split_once("\0").unwrap();
+        let (contents, after) = after.split_once("\0").unwrap();
+        rest = after;
+        if path == "test.alu" {
+            // What programs can use in their tests. But the tests in the standard library itself are
+            // not of interest, so it is parsed first.
+            test_module = contents;
+        } else {
+            front.add_source(path, true, contents, module_path(path));
+        }
+    }
+    front.parse();
+    front.cfg.add_flag("test");
+    front.add_source("test.alu", true, test_module, "test");
+    front.parse();
+}
+
+/// The module of a file of the standard library: `std/fs/mod.alu` is `std::fs`
+fn module_path(path: &[u8]) -> &[u8] {
+    if path == "mod.alu" {
+        return "";
+    }
+    let stem = path.trim_suffix(".alu").trim_suffix("/mod");
+    std::string::replace(stem, "/", "::")[..]
+}
+
+fn _analyze(source: &[u8]) -> &mut Analysis {
+    _analysis = Option::some(Analysis::new(&_front._inner, FILE_NAME, "main", source));
+    &_analysis._inner
+}
+
+/// The length of the result of the last function, which is what is at the address it returned
+#[export]
+fn analyzer_result_len() -> usize {
+    _result.len()
+}
+
+/// (The result before it is not needed any more when the page asks for the next one.)
+fn _begin() -> &mut StringBuf {
+    _result.clear();
+    &_result
+}
+
+fn _finish() -> &u8 {
+    _result[..].as_ptr()
+}
+
+/// Analyze a program. Until the memory is reset, the functions that take an offset are about it.
+///
+/// `{"diagnostics": [...], "tokens": [start, length, kind, flags, ...], "symbols": [...],
+/// "hints": [...], "import_offset": 0}`
+///
+/// The diagnostics are as `aluminac --diagnostics json` has them.
+#[export]
+fn analyzer_analyze(text: &u8, len: usize) -> &u8 {
+    let source = std::mem::slice::from_raw(text, len);
+    let out = _begin();
+
+    // If there are syntax errors, there is nothing to be said about the rest of a program, as
+    // everything that uses the parts in question would be wrong.
+    let syntax_errors = StringBuf::new();
+    if aluminac::analysis::has_syntax_error(source) {
+        let diag = &_front._inner.diag;
+        // (Those about the standard library)
+        diag.apply_lint_overrides();
+        diag.errors.clear();
+        let first = diag.errors.len();
+        let file_id = diag.add_file(FILE_NAME, false, source, &_front._inner.arena);
+        let parser = aluminac_common::common::parser();
+        let tree = parser.parse_string(source);
+        aluminac::parser::check_syntax_errors(
+            tree_sitter::Node { inner: tree_sitter::ts_tree_root_node(tree.inner) }, source, file_id, diag
+        );
+        let _ = diag.emit_json(&syntax_errors);
+        // (The number of a file is also that of its source.)
+        diag.files.truncate(file_id as usize);
+        diag.errors.truncate(first);
+        source = without_errors(source)[..];
+    }
+
+    let analysis = _analyze(source);
+    out.extend_from_slice("{\"diagnostics\":[");
+    if syntax_errors.len() == 0 {
+        analysis.front.diag.apply_lint_overrides();
+        let _ = analysis.front.diag.emit_json(&syntax_errors);
+    }
+    let is_first = true;
+    // (They are on a line each.)
+    for line in std::string::split(std::string::trim(syntax_errors[..]), "\n") {
+        // Warnings about the standard library are not of interest.
+        if line.is_empty() || line.starts_with("{\"level\":\"warning\"") && !_is_about_program(line) {
+            continue;
+        }
+        if !is_first {
+            out.push(',');
+        }
+        out.extend_from_slice(line);
+        is_first = false;
+    }
+
+    out.extend_from_slice("],\"tokens\":[");
+    is_first = true;
+    for name in analysis.names.iter_ref() {
+        let target = analysis.resolve(name);
+        if target.is_none() {
+            continue;
+        }
+        let target = target.unwrap();
+        let is_library = !target.span.is_empty() && target.span.file_id != analysis.file_id
+            || target.kind == TargetKind::BuiltinType;
+        let flags = (name.role == Role::Declaration) as u32 | (is_library as u32 << 1);
+        let _ = write!(
+            out, "{}{},{},{},{}", if is_first { "" } else { "," },
+            name.start, name.end - name.start, target.kind as i32, flags
+        );
+        is_first = false;
+    }
+
+    out.extend_from_slice("],\"symbols\":[");
+    for (i, symbol) in analysis.symbols.iter().enumerate() {
+        let _ = write!(
+            out, "{}{{\"name\":{},\"kind\":{},\"start\":{},\"end\":{},\"depth\":{},\"test\":{}}}",
+            if i > 0 { "," } else { "" }, JsonString { value: symbol.name }, symbol.kind as i32,
+            symbol.span.start, symbol.span.end, symbol.depth, symbol.is_test
+        );
+    }
+
+    out.extend_from_slice("],\"hints\":[");
+    is_first = true;
+    for name in analysis.names.iter_ref() {
+        if !name.is_untyped {
+            continue;
+        }
+        let target = analysis.resolve(name);
+        if target.is_none() || target.unwrap().ty.is_none() {
+            continue;
+        }
+        let ty = analysis.type_name(target.unwrap().ty.unwrap());
+        let _ = write!(
+            out, "{}{{\"offset\":{},\"type\":{}}}", if is_first { "" } else { "," }, name.end, JsonString { value: ty }
+        );
+        is_first = false;
+    }
+    let _ = write!(out, "],\"import_offset\":{}}}", analysis.import_offset());
+    _finish()
+}
+
+fn _is_about_program(diagnostic: &[u8]) -> bool {
+    let place = diagnostic.split_once(",\"file\":");
+    place.is_some() && place.unwrap().1.starts_with("\"main.alu\"")
+}
+
+/// What to show about the name at some place: `null`, or `{"start": 0, "end": 1, "code": "...",
+/// "path": "...", "documentation": "..."}`
+#[export]
+fn analyzer_hover(offset: u32) -> &u8 {
+    let out = _begin();
+    let analysis = &_analysis._inner;
+    let name = analysis.name_at(offset);
+    let target = if name.is_some() { analysis.resolve(name.unwrap()) } else { Option::none() };
+    if target.is_none() {
+        out.extend_from_slice("null");
+        return _finish();
+    }
+    let target = target.unwrap();
+    let docs = if target.kind == TargetKind::Module {
+        analysis.module_documentation(target.scope_idx)
+    } else if target.kind == TargetKind::Variable || target.kind == TargetKind::Parameter {
+        StringBuf::new()
+    } else {
+        analysis.documentation(target.span)
+    };
+    let _ = write!(
+        out, "{{\"start\":{},\"end\":{},\"kind\":{},\"code\":{},\"path\":{},\"documentation\":{}}}",
+        name.unwrap().start, name.unwrap().end, target.kind as i32,
+        JsonString { value: analysis.describe(&target) },
+        JsonString { value: analysis.path_of(&target) },
+        JsonString { value: docs[..] }
+    );
+    _finish()
+}
+
+/// Where the name at some place is declared: `null`, or `{"file": "...", "start": 0, "end": 1}`
+#[export]
+fn analyzer_definition(offset: u32) -> &u8 {
+    let out = _begin();
+    let analysis = &_analysis._inner;
+    let name = analysis.name_at(offset);
+    let target = if name.is_some() { analysis.resolve(name.unwrap()) } else { Option::none() };
+    if target.is_none() || target.unwrap().span.is_empty() {
+        out.extend_from_slice("null");
+        return _finish();
+    }
+    let span = target.unwrap().span;
+    let file = &analysis.front.diag.files[span.file_id as usize];
+    // The name in the declaration, which starts with the attributes.
+    let text = file.contents[span.start as usize..span.end as usize];
+    let start = span.start as usize + _find_name(text, target.unwrap().name);
+    let _ = write!(
+        out, "{{\"file\":{},\"start\":{},\"end\":{}}}",
+        JsonString { value: file.path }, start, start + target.unwrap().name.len()
+    );
+    _finish()
+}
+
+/// Where a word is, but not in a comment or an attribute
+fn _find_name(text: &[u8], name: &[u8]) -> usize {
+    let i = 0usize;
+    while i + name.len() <= text.len() {
+        if std::string::starts_with(text[i..], "//") || std::string::starts_with(text[i..], "#[") {
+            i += std::string::find(text[i..], "\n").unwrap_or(text.len() - i);
+            continue;
+        }
+        let is_word = (i == 0 || !aluminac::analysis::is_name_char(text[i - 1]))
+            && (i + name.len() == text.len() || !aluminac::analysis::is_name_char(text[i + name.len()]));
+        if is_word && text[i..i + name.len()] == name {
+            return i;
+        }
+        i += 1;
+    }
+    0
+}
+
+/// The names that stand for the same as the one at some place: `[start, end, ...]`
+#[export]
+fn analyzer_occurrences(offset: u32) -> &u8 {
+    let out = _begin();
+    let names = _analysis._inner.occurrences(offset);
+    out.push('[');
+    for (i, name) in names.iter().enumerate() {
+        let _ = write!(out, "{}{},{}", if i > 0 { "," } else { "" }, name.start, name.end);
+    }
+    out.push(']');
+    _finish()
+}
+
+/// What could be written at some place of a program
+///
+/// `[{"name": "...", "kind": 0, "code": "...", "distance": 0, "import": "...", "place": [file, start, end]}, ...]`
+#[export]
+fn analyzer_complete(text: &u8, len: usize, offset: usize) -> &u8 {
+    let out = _begin();
+    let source = complete_source(std::mem::slice::from_raw(text, len), offset);
+    let analysis = _analyze(source[..]);
+    out.push('[');
+    for (i, completion) in analysis.completions().iter().enumerate() {
+        let target = &completion.target;
+        let _ = write!(
+            out, "{}{{\"name\":{},\"kind\":{},\"code\":{},\"distance\":{},\"import\":{},\"place\":[{},{},{}]}}",
+            if i > 0 { "," } else { "" }, JsonString { value: target.name }, target.kind as i32,
+            JsonString { value: if completion.distance < 100 || target.function.is_some() { analysis.describe(target) } else { "" } },
+            completion.distance, JsonString { value: completion.import_path },
+            target.span.file_id, target.span.start, target.span.end
+        );
+    }
+    out.push(']');
+    _finish()
+}
+
+/// The documentation of what is declared at some place (see `place` in the completions), as a string
+#[export]
+fn analyzer_documentation(file_id: u32, start: u32, end: u32) -> &u8 {
+    let out = _begin();
+    let docs = _analysis._inner.documentation(Span { file_id: file_id, start: start, end: end, expansion: 0 });
+    let _ = write!(out, "{}", JsonString { value: docs[..] });
+    _finish()
+}
+
+/// The function whose arguments are at some place of a program: `null`, or
+/// `{"code": "...", "argument": 0, "documentation": "..."}`
+#[export]
+fn analyzer_call(text: &u8, len: usize, offset: usize) -> &u8 {
+    let out = _begin();
+    let source = complete_source(std::mem::slice::from_raw(text, len), offset);
+    let analysis = _analyze(source[..]);
+    let call = analysis.marked_call();
+    if call.is_none() {
+        out.extend_from_slice("null");
+        return _finish();
+    }
+    let call = call.unwrap();
+    let docs = analysis.documentation(call.target.span);
+    let _ = write!(
+        out, "{{\"code\":{},\"argument\":{},\"documentation\":{}}}",
+        JsonString { value: analysis.describe(&call.target) }, call.argument, JsonString { value: docs[..] }
+    );
+    _finish()
+}

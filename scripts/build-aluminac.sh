@@ -7,4 +7,4 @@ out=$2
 mkdir -p "$out/release"
 [ -e "$out/release/aluminac-stage1" ] || ln -s /opt/aluminac-bootstrap/bin/aluminac "$out/release/aluminac-stage1"
 make -C "$src" -o "$out/release/aluminac-stage1" RELEASE=1 BUILD_ROOT="$out" \
-    TREE_SITTER_LIBS=/usr/local/lib/libtree-sitter.a aluminac
+    TREE_SITTER_LIBS=/usr/local/lib/libtree-sitter.a "$out/release/aluminac"

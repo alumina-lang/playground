@@ -10,11 +10,11 @@ export ALUMINA_SYSROOT ?= $(ALUMINA)/sysroot
 modules = $(foreach f,$(shell find $(1) -name '*.alu'),$(subst /,::,$(patsubst %::mod,%,$(patsubst %/mod,%,$(patsubst $(2)/%.alu,%,$(f)))))=$(f))
 
 LIBRARIES = $(call modules,libraries,libraries) $(call modules,$(ALUMINA)/libraries/json,$(ALUMINA)/libraries)
-SERVER = $(filter-out bin::%,$(call modules,src,src))
+SERVER = $(filter-out bin::% analyzer=%,$(call modules,src,src))
 SOURCES = $(shell find src libraries $(ALUMINA)/libraries/json $(ALUMINA)/sysroot -name '*.alu')
 
 .PHONY: all test
-all: $(BUILD)/playground-web $(BUILD)/playground-runner
+all: $(BUILD)/playground-web $(BUILD)/playground-runner $(BUILD)/web/analyzer.wasm $(BUILD)/web/sysroot.bin
 
 # (Only this one talks to anything outside.)
 $(BUILD)/playground-web: LINK = --link-args -lcurl
@@ -27,3 +27,32 @@ $(BUILD)/tests: $(SOURCES)
 
 test: $(BUILD)/tests
 	$(BUILD)/tests
+
+# What the page runs: the front end of the compiler as WebAssembly, and the standard library
+WASI_SDK ?= /opt/wasi-sdk
+TREE_SITTER ?= /opt/tree-sitter
+WASM_CC = $(WASI_SDK)/bin/clang --target=wasm32-wasip1 -O2
+# (A file name can have a `-`, but the name of a module has `_` instead.)
+module_names = $(foreach m,$(1),$(subst -,_,$(firstword $(subst =, ,$(m))))=$(lastword $(subst =, ,$(m))))
+COMPILER_MODULES = $(call module_names,$(call modules,$(ALUMINA)/libraries/tree_sitter $(ALUMINA)/libraries/aluminac-common,$(ALUMINA)/libraries) \
+	$(filter-out aluminac::main=% aluminac::codegen=% aluminac::codegen::%,$(call modules,$(ALUMINA)/src/aluminac,$(ALUMINA)/src)))
+
+$(BUILD)/wasm/tree-sitter.o:
+	@mkdir -p $(@D)
+	$(WASM_CC) -I$(TREE_SITTER)/lib/include -I$(TREE_SITTER)/lib/src -c $(TREE_SITTER)/lib/src/lib.c -o $@
+
+$(BUILD)/wasm/parser.o: $(ALUMINAC)
+	@mkdir -p $(@D)
+	$(WASM_CC) -I$(BUILD)/alumina/release/src -c $(BUILD)/alumina/release/src/parser.c -o $@
+
+$(BUILD)/wasm/analyzer.o: src/analyzer/mod.alu $(shell find $(ALUMINA)/src/aluminac $(ALUMINA)/libraries $(ALUMINA)/sysroot -name '*.alu')
+	@mkdir -p $(@D)
+	$(ALUMINAC) -O2 --target wasm32-wasip1 -c $(COMPILER_MODULES) analyzer=$< -o $@
+
+$(BUILD)/web/analyzer.wasm: $(BUILD)/wasm/analyzer.o $(BUILD)/wasm/tree-sitter.o $(BUILD)/wasm/parser.o
+	@mkdir -p $(@D)
+	$(WASM_CC) -mexec-model=reactor -Wl,--export-dynamic,--gc-sections,--strip-debug,--stack-first,-z,stack-size=8388608 $^ -o $@
+
+$(BUILD)/web/sysroot.bin: scripts/pack-sysroot.py $(shell find $(ALUMINA)/sysroot -name '*.alu')
+	@mkdir -p $(@D)
+	python3 $< $(ALUMINA)/sysroot $@
