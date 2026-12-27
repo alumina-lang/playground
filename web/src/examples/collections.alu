@@ -1,0 +1,48 @@
+use std::cmp::{sort, sort_by};
+use std::collections::{HashMap, HashSet, Vector};
+use std::fmt::{debug, pad_with, repeat};
+use std::string::split;
+
+const TEXT: &[u8] = "how much wood would a woodchuck chuck if a woodchuck could chuck wood";
+
+fn main() {
+    // How often is each word in it?
+    let counts: HashMap<&[u8], i32> = HashMap::new();
+    defer counts.free();
+
+    for word in TEXT.split(" ") {
+        *counts.get_or_insert(word, 0) += 1;
+    }
+
+    // Maps are in no particular order, so sort: the most frequent first, then
+    // by the alphabet.
+    let words: Vector<(&[u8], i32)> = counts.iter().to_vector();
+    defer words.free();
+
+    words[..].sort_by(|a: &(&[u8], i32), b: &(&[u8], i32)| -> std::cmp::Ordering {
+        (b.1, a.0).compare(&(a.1, b.0))
+    });
+
+    for (word, count) in words {
+        println!("{} {} {}", word.pad_with(10, ' '), "█".repeat(count as usize * 4), count);
+    }
+
+    // The sieve of Eratosthenes, with a set
+    let composite: HashSet<i32> = HashSet::new();
+    defer composite.free();
+    let primes: Vector<i32> = Vector::new();
+    defer primes.free();
+
+    for i in 2..50 {
+        if !composite.contains(&i) {
+            primes.push(i);
+            for multiple in (i * i..50).step_by(i as usize) {
+                composite.insert(multiple);
+            }
+        }
+    }
+    println!("\nprimes: {}", primes[..].debug());
+
+    primes[..].reverse();
+    println!("backwards: {}", primes[..5].debug());
+}

@@ -1,0 +1,51 @@
+//! Macros work on expressions, not on text, and are hygienic: their variables
+//! and yours never get mixed up.
+
+use std::{line, stringify};
+use std::time::Instant;
+
+/// Runs something and says how long it took. It has the value of what it runs.
+macro timed($what, $body) {
+    let start = Instant::now();
+    let result = $body;
+    println!("{} took {}", $what, start.elapsed());
+    result
+}
+
+/// Any number of arguments: `$...` repeats what is before it for each of them.
+macro max($first, $rest...) {
+    let best = $first;
+    {
+        let value = $rest;
+        if value > best {
+            best = value;
+        }
+    }$...;
+    best
+}
+
+/// The expression itself, and what it turned out to be
+macro show($e) {
+    let value = $e;
+    println!("line {}: {} = {}", line!(), stringify!($e), value);
+    value
+}
+
+fn fibonacci(n: i32) -> i64 {
+    if n < 2 { n as i64 } else { fibonacci(n - 1) + fibonacci(n - 2) }
+}
+
+fn main() {
+    let result = timed!("fibonacci(30)", fibonacci(30));
+    println!("and is {}", result);
+
+    println!("the largest is {}", max!(3, 1, 4, 1, 5, 9, 2, 6));
+
+    // `$first` is only evaluated once, and `best` here is not the one in there.
+    let best = 7;
+    println!("the largest is {}", max!(best, best + 1, best * 2));
+
+    // Like functions, macros can be called like methods.
+    let sum = (2 + 2).show!() + 1;
+    println!("{}", sum);
+}

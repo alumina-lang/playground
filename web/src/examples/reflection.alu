@@ -1,0 +1,65 @@
+//! Print any struct as JSON. The fields are looked at while compiling: what
+//! is left at run time is as if it were written by hand. (See the assembly.)
+
+use std::typing::{Type, is_floating_point, is_integer, is_same, is_struct};
+
+fn print_json<T>(value: &T) {
+    let ty = Type::new::<T>();
+
+    // `when` is an `if` for the compiler. Only one of these is compiled.
+    when is_same::<T, &[u8]>() {
+        print!("\"{}\"", *value);
+    } else when is_same::<T, bool>() || is_integer::<T>() || is_floating_point::<T>() {
+        print!("{}", *value);
+    } else when ty.is_array() {
+        print!("[");
+        for (i, element) in (*value)[..].iter_ref().enumerate() {
+            if i > 0 {
+                print!(", ");
+            }
+            print_json(element);
+        }
+        print!("]");
+    } else when is_struct::<T>() {
+        let fields = ty.fields();
+        print!("{{");
+        // And `for const` is a loop that is unrolled, as each field has a
+        // different type.
+        for const i in 0usize..fields.len() {
+            when i > 0 {
+                print!(", ");
+            }
+            print!("\"{}\": ", fields.(i).name().unwrap());
+            print_json(fields.(i).as_ptr(value));
+        }
+        print!("}}");
+    } else {
+        compile_fail!("this type cannot be written as JSON");
+    }
+}
+
+struct Address {
+    street: &[u8],
+    number: i32,
+}
+
+struct Person {
+    name: &[u8],
+    height: f64,
+    is_admin: bool,
+    address: Address,
+    lucky_numbers: [i32; 3],
+}
+
+fn main() {
+    let person = Person {
+        name: "Ada",
+        height: 1.65,
+        is_admin: true,
+        address: Address { street: "St James's Square", number: 12 },
+        lucky_numbers: [7, 11, 1815],
+    };
+
+    print_json(&person);
+    println!("");
+}

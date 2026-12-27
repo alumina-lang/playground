@@ -190,6 +190,19 @@ button.quiet:hover {
   background: var(--hover);
 }
 
+button.link {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  color: var(--link);
+  background: none;
+}
+
+button.link:hover {
+  text-decoration: underline;
+}
+
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
@@ -798,6 +811,7 @@ dialog.examples {
 
 .card {
   display: grid;
+  justify-content: start;
   justify-items: start;
   align-content: start;
   gap: 2px;
@@ -994,6 +1008,10 @@ dialog.examples {
     padding: 0 10px;
   }
 
+  #profile {
+    display: none;
+  }
+
   #run {
     min-width: 74px;
   }
@@ -1008,5 +1026,12 @@ dialog.examples {
   * {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+/* Without a keyboard, there are no shortcuts. */
+@media (hover: none) {
+  .menu kbd {
+    display: none;
   }
 }

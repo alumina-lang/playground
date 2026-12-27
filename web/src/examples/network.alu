@@ -1,0 +1,58 @@
+//! The machine has no network, but it can talk to itself.
+
+use std::fmt::{char, write, writeln};
+use std::io::{Error, lines, read_line};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, buffered};
+use std::string::{StringBuf, to_upper};
+use std::thread::spawn;
+
+/// Sends back every line, louder
+fn serve(listener: &TcpListener) -> Result<(), Error> {
+    let (socket, address) = listener.accept()?;
+    defer socket.close();
+    println!("[server] hello, {}", address);
+
+    let (reader, writer) = socket.buffered(1024, 1024);
+    defer reader.free();
+    defer writer.free();
+
+    let lines = reader.lines();
+    defer lines.free();
+    for line in lines {
+        for c in line? {
+            write!(&writer, "{}", c.to_upper().char()).map_err(Error::from_fmt)?;
+        }
+        writeln!(&writer, "!").map_err(Error::from_fmt)?;
+        writer.flush()?;
+    }
+    println!("[server] goodbye");
+    Result::ok(())
+}
+
+fn main() -> Result<(), Error> {
+    // Port 0 is any that is free.
+    let listener = TcpListener::bind(&SocketAddr::parse("127.0.0.1:0").unwrap())?;
+    defer listener.close();
+    let server = spawn(|&listener| -> Result<(), Error> { serve(&listener) });
+
+    let socket = TcpStream::connect(&listener.socket_addr()?)?;
+    defer socket.close();
+    let (reader, writer) = socket.buffered(1024, 1024);
+    defer reader.free();
+    defer writer.free();
+
+    let answer = StringBuf::new();
+    defer answer.free();
+    for message in ["is anybody there", "nice to meet you"] {
+        writeln!(&writer, "{}", message).map_err(Error::from_fmt)?;
+        writer.flush()?;
+
+        answer.clear();
+        reader.read_line(&answer)?;
+        println!("[client] {} -> {}", message, answer);
+    }
+
+    socket.shutdown(Shutdown::Write)?;
+    server.join().unwrap()?;
+    Result::ok(())
+}

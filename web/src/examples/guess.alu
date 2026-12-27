@@ -1,0 +1,43 @@
+//! Click into the output and type.
+
+use std::io::{BufferedReader, StdioStream, read_line};
+use std::random::thread_rng;
+use std::string::{StringBuf, trim};
+
+fn main() {
+    let secret = thread_rng().next(1..=100);
+    let tries = 0;
+
+    println!("I am thinking of a number between 1 and 100.");
+
+    let stdin = BufferedReader::new(&StdioStream::stdin(), 256);
+    defer stdin.free();
+    let line = StringBuf::new();
+    defer line.free();
+
+    loop {
+        print!("Your guess? ");
+        line.clear();
+        if !stdin.read_line(&line).unwrap() {
+            println!("\nGiving up? It was {}.", secret);
+            break;
+        }
+
+        let guess = i32::parse(line[..].trim());
+        if guess.is_none() {
+            println!("That is not a number.");
+            continue;
+        }
+
+        tries += 1;
+        let guess = guess.unwrap();
+        if guess < secret {
+            println!("\x1b[34mToo small.\x1b[0m");
+        } else if guess > secret {
+            println!("\x1b[31mToo large.\x1b[0m");
+        } else {
+            println!("\x1b[32mYes!\x1b[0m You needed {} {}.", tries, if tries == 1 { "try" } else { "tries" });
+            break;
+        }
+    }
+}

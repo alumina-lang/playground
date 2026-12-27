@@ -68,6 +68,8 @@ export function createViewer(parent: HTMLElement, language: Extension, extension
         language,
         folding,
         EditorState.readOnly.of(true),
+        // (Assembly has tabs in it.)
+        Prec.high(EditorState.tabSize.of(8)),
         // (So that there is a cursor for the keyboard, but no keyboard on the screen)
         EditorView.contentAttributes.of({ inputmode: "none" }),
         highlightActiveLine(),

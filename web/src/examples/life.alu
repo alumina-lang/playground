@@ -1,0 +1,83 @@
+//! Conway's Game of Life
+
+use std::random::thread_rng;
+use std::string::StringBuf;
+use std::thread::sleep;
+use std::time::Duration;
+
+const WIDTH: usize = 40;
+const HEIGHT: usize = 40;
+
+struct World {
+    cells: [[bool; 40]; 40],
+}
+
+impl World {
+    fn random() -> World {
+        let world: World;
+        for y in 0usize..HEIGHT {
+            for x in 0usize..WIDTH {
+                world.cells[y][x] = thread_rng().next(0..4) == 0;
+            }
+        }
+        world
+    }
+
+    fn neighbors(self: &World, x: usize, y: usize) -> i32 {
+        let count = 0;
+        // The edges are connected.
+        for dy in [HEIGHT - 1, 0, 1] {
+            for dx in [WIDTH - 1, 0, 1] {
+                if (dx != 0 || dy != 0) && self.cells[(y + dy) % HEIGHT][(x + dx) % WIDTH] {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    fn next(self: &World) -> World {
+        let next: World;
+        for y in 0usize..HEIGHT {
+            for x in 0usize..WIDTH {
+                next.cells[y][x] = switch self.neighbors(x, y) {
+                    2 => self.cells[y][x],
+                    3 => true,
+                    _ => false,
+                };
+            }
+        }
+        next
+    }
+
+    fn draw(self: &World, out: &mut StringBuf) {
+        // Two rows of cells in one line of text
+        for y in (0usize..HEIGHT).step_by(2) {
+            for x in 0usize..WIDTH {
+                out.extend_from_slice(switch (self.cells[y][x] as i32) * 2 + self.cells[y + 1][x] as i32 {
+                    0 => " ",
+                    1 => "▄",
+                    2 => "▀",
+                    _ => "█",
+                });
+            }
+            out.push('\n');
+        }
+    }
+}
+
+fn main() {
+    let world = World::random();
+    let out = StringBuf::new();
+    defer out.free();
+
+    print!("\x1b[2J\x1b[?25l");
+    for generation in 1..=500 {
+        out.clear();
+        world.draw(&out);
+        println!("\x1b[H\x1b[32m{}\x1b[0mgeneration {}", out, generation);
+        sleep(Duration::from_millis(60));
+        world = world.next();
+    }
+    print!("\x1b[?25h");
+}

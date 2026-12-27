@@ -1,0 +1,68 @@
+//! Run all the tests, or just one with the arrow next to it.
+
+/// The number that a Roman numeral stands for
+fn from_roman(text: &[u8]) -> Option<i32> {
+    use std::option::try;
+
+    let total = 0;
+    for i in 0usize..text.len() {
+        let value = digit(text[i])?;
+        // A smaller one before a larger one is subtracted: IV, XC, ...
+        if i + 1 < text.len() && value < digit(text[i + 1])? {
+            total -= value;
+        } else {
+            total += value;
+        }
+    }
+    Option::some(total)
+}
+
+fn digit(c: u8) -> Option<i32> {
+    switch c {
+        'I' => Option::some(1),
+        'V' => Option::some(5),
+        'X' => Option::some(10),
+        'L' => Option::some(50),
+        'C' => Option::some(100),
+        'D' => Option::some(500),
+        'M' => Option::some(1000),
+        _ => Option::none(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_adds() {
+        assert_eq!(from_roman("III").unwrap(), 3);
+        assert_eq!(from_roman("MDCLXVI").unwrap(), 1666);
+    }
+
+    #[test]
+    fn test_subtracts() {
+        assert_eq!(from_roman("IV").unwrap(), 4);
+        assert_eq!(from_roman("MCMLXXXIV").unwrap(), 1984);
+    }
+
+    #[test]
+    fn test_not_a_numeral() {
+        assert!(from_roman("ABC").is_none());
+    }
+
+    #[test]
+    fn test_empty() {
+        // This one is wrong. Or is the function?
+        assert!(from_roman("").is_none());
+    }
+
+    #[test]
+    fn test_panics() {
+        test::assert_panics!({
+            from_roman("?").unwrap();
+        });
+    }
+}
+
+fn main() {
+    println!("It is the year {}.", from_roman("MMXXVI").unwrap());
+}

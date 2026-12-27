@@ -18,7 +18,7 @@ export const EXAMPLES: { name: string; examples: Example[] }[] = [
       { id: "hello", name: "Hello, world", detail: "Where everything starts" },
       { id: "tour", name: "A quick tour", detail: "Structs, enums, switch, loops and strings" },
       { id: "errors", name: "Errors and options", detail: "Result, Option and the ? operator" },
-      { id: "memory", name: "Memory and defer", detail: "Allocate it, free it, and find what you did not" },
+      { id: "memory", name: "Memory and defer", detail: "Allocate it, free it, hand it over" },
       { id: "collections", name: "Collections", detail: "Vectors, hash maps, sets and sorting" },
     ],
   },

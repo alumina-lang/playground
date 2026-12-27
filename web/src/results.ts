@@ -4,6 +4,8 @@ import { describeOutcome, duration, readProblems, size, type Outcome, type Resul
 import { Terminal } from "./run/terminal";
 import { element, find } from "./ui/dom";
 
+const SIGABRT = 6;
+
 /** What a program has to say: messages of the compiler, its own output, and how it ended */
 export class Output {
   readonly terminal: Terminal;
@@ -15,14 +17,17 @@ export class Output {
   private compiled?: Outcome;
   /** What the program has printed, to find out about its tests */
   private text = "";
+  /** Where it has panicked last */
+  private panic?: { line: number; column: number };
 
   constructor(
     private readonly onProblem: (diagnostic: Diagnostic) => void,
+    private readonly onPlace: (line: number, column: number) => void,
     private readonly onTest: (name: string, isGood: boolean) => void,
     onInput: (text: string) => void,
     onResize: (rows: number, cols: number) => void,
   ) {
-    this.terminal = new Terminal(this.terminalElement, onInput, onResize);
+    this.terminal = new Terminal(this.terminalElement, onInput, onResize, onPlace);
   }
 
   /** Get ready for a program. */
@@ -33,6 +38,7 @@ export class Output {
     this.terminalElement.hidden = false;
     this.compiled = undefined;
     this.text = "";
+    this.panic = undefined;
     this.terminal.start();
   }
 
@@ -80,25 +86,33 @@ export class Output {
     // eslint-disable-next-line no-control-regex
     this.text = (this.text + this.decoder.decode(data, { stream: true })).replace(/\x1b\[[\d;]*m/g, "").slice(-8192);
     for (const [, name, result] of this.text.matchAll(/^test (\S+) \.\.\. (ok|FAILED)/gm)) this.onTest(name, result === "ok");
+    for (const [, line, column] of this.text.matchAll(/panic at main\.alu:(\d+):(\d+)/g)) {
+      this.panic = { line: Number(line), column: Number(column) };
+    }
     // (What is left is the current line.)
     this.text = this.text.slice(this.text.lastIndexOf("\n") + 1);
   }
 
   showExited(outcome: Outcome): void {
     const { isGood, text } = describeOutcome(outcome);
+    const { panic } = this;
+    const hasPanicked = outcome.reason === null && outcome.signal === SIGABRT && panic;
     this.end(
-      isGood, text, `ran for ${duration(outcome.seconds)}`, size(outcome.memory),
+      isGood, hasPanicked ? "Panicked" : text,
+      hasPanicked && element("button", {
+        class: "link", onclick: () => this.onPlace(panic.line, panic.column),
+      }, `in line ${panic.line}`), `ran for ${duration(outcome.seconds)}`, outcome.memory > 0 && size(outcome.memory),
       this.compiled && `compiled in ${duration(this.compiled.seconds)}`,
     );
   }
 
-  end(isGood: boolean, text: string, ...details: (string | undefined)[]): void {
+  end(isGood: boolean, text: string, ...details: (string | HTMLElement | false | undefined)[]): void {
     this.terminal.setActive(false);
     this.outcome.hidden = false;
     this.outcome.className = isGood ? "good" : "bad";
     this.outcome.replaceChildren(
       element("strong", {}, text),
-      ...details.filter(Boolean).map((detail) => element("span", {}, detail)),
+      ...details.filter((detail) => detail !== undefined && detail !== false).map((detail) => element("span", {}, detail)),
     );
   }
 

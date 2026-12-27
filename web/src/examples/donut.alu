@@ -1,0 +1,75 @@
+//! A spinning donut, after Andy Sloane's donut.c. Stop it when you are dizzy.
+
+use std::thread::sleep;
+use std::time::Duration;
+
+const WIDTH: i32 = 44;
+const HEIGHT: i32 = 22;
+const SHADES: &[u8] = ".,-~:;=!*#$@";
+
+struct Screen {
+    pixels: [u8; 968],
+    depths: [f32; 968],
+}
+
+/// Draws it, turned by `a` around one axis and by `b` around another
+fn draw(screen: &mut Screen, a: f32, b: f32) {
+    screen.pixels[..].fill(' ');
+    screen.depths[..].fill(0.0);
+
+    let (sin_a, cos_a, sin_b, cos_b) = (a.sin(), a.cos(), b.sin(), b.cos());
+
+    // Around the hole...
+    let theta = 0.0f32;
+    while theta < 6.283 {
+        let (sin_t, cos_t) = (theta.sin(), theta.cos());
+        // ...and around the dough
+        let phi = 0.0f32;
+        while phi < 6.283 {
+            let (sin_p, cos_p) = (phi.sin(), phi.cos());
+
+            let ring = cos_p + 2.0;
+            let t = sin_t * ring * cos_a - sin_p * sin_a;
+            let depth = 1.0 / (sin_t * ring * sin_a + sin_p * cos_a + 5.0);
+
+            let x = (WIDTH as f32 / 2.0 + 26.0 * depth * (cos_t * ring * cos_b - t * sin_b)) as i32;
+            let y = (HEIGHT as f32 / 2.0 + 13.0 * depth * (cos_t * ring * sin_b + t * cos_b)) as i32;
+
+            // How much it faces the light
+            let light = (sin_p * sin_a - sin_t * cos_p * cos_a) * cos_b
+                - sin_t * cos_p * sin_a
+                - sin_p * cos_a
+                - cos_t * cos_p * sin_b;
+
+            if x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT {
+                let at = (x + y * WIDTH) as usize;
+                if depth > screen.depths[at] {
+                    let shade = if light > 0.0 { (light * 8.0) as usize } else { 0usize };
+                    screen.depths[at] = depth;
+                    screen.pixels[at] = SHADES[shade];
+                }
+            }
+            phi += 0.02;
+        }
+        theta += 0.07;
+    }
+}
+
+fn main() {
+    let screen: Screen;
+    let (a, b) = (1.0f32, 1.0f32);
+
+    print!("\x1b[2J\x1b[?25l"); // clear the screen, and hide the cursor
+    loop {
+        screen.draw(a, b);
+
+        print!("\x1b[H\x1b[33m");
+        for y in 0usize..HEIGHT as usize {
+            println!("{}", screen.pixels[y * WIDTH as usize..(y + 1) * WIDTH as usize]);
+        }
+
+        sleep(Duration::from_millis(33));
+        a += 0.07;
+        b += 0.03;
+    }
+}

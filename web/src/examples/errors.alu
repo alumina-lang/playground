@@ -1,0 +1,55 @@
+//! There are no exceptions. A function that can fail says so in its type.
+
+use std::fmt::{Formatter, write};
+use std::string::{split_once, trim};
+
+enum Problem {
+    NoEquals,
+    BadNumber,
+    OutOfRange,
+}
+
+impl Problem {
+    fn fmt<F: Formatter<F>>(self: &Problem, f: &mut F) -> std::fmt::Result {
+        write!(f, "{}", switch *self {
+            Problem::NoEquals => "expected `name = value`",
+            Problem::BadNumber => "the value is not a number",
+            Problem::OutOfRange => "the value has to be between 1 and 65535",
+            _ => unreachable!(),
+        })
+    }
+}
+
+struct Setting {
+    name: &[u8],
+    value: i32,
+}
+
+fn parse(line: &[u8]) -> Result<Setting, Problem> {
+    // `?` returns early if there is an error, and has the value otherwise.
+    let (name, value) = line.split_once("=").ok_or(Problem::NoEquals)?;
+    let value = i32::parse(value.trim()).ok_or(Problem::BadNumber)?;
+
+    if value < 1 || value > 65535 {
+        return Result::err(Problem::OutOfRange);
+    }
+
+    Result::ok(Setting { name: name.trim(), value: value })
+}
+
+fn main() {
+    for line in ["port = 8080", "port 8080", "port = http", "port = 100000"] {
+        let result = parse(line);
+        if result.is_ok() {
+            let setting = result.unwrap();
+            println!("{} is {}", setting.name, setting.value);
+        } else {
+            println!("cannot read `{}`: {}", line, result.unwrap_err());
+        }
+    }
+
+    // An `Option` is for what may not be there. `unwrap` insists that it is:
+    // change the text, and see how the program panics.
+    let port = parse("port = 443").get().map(|s: Setting| -> i32 { s.value });
+    println!("the port is {}", port.unwrap());
+}

@@ -1,0 +1,71 @@
+use std::collections::Vector;
+use std::sync::{Atomic, Mutex, Ordering};
+use std::sync::channel::Channel;
+use std::thread::{JoinHandle, sleep, spawn};
+use std::thread::pool::ThreadPool;
+use std::time::Duration;
+
+fn is_prime(n: i64) -> bool {
+    let i = 2i64;
+    while i * i <= n {
+        if n % i == 0 {
+            return false;
+        }
+        i += 1;
+    }
+    n > 1
+}
+
+fn main() {
+    // A channel hands values from one thread to another.
+    let orders: Channel<i32> = Channel::new(2);
+    defer orders.free();
+
+    let kitchen = spawn(|&orders| {
+        for order in orders {
+            println!("    cooking order {}", order);
+            sleep(Duration::from_millis(60));
+        }
+        println!("    closing the kitchen");
+    });
+    for i in 1..=5 {
+        println!("order {}", i);
+        orders.send(i).unwrap();
+    }
+    orders.close();
+    kitchen.join().unwrap();
+
+    // A pool spreads work over a few threads.
+    let pool = ThreadPool::unbounded(4);
+    let count: Atomic<i32> = Atomic::new(0);
+    for part in 0i64..20 {
+        pool.spawn_detached(|=part, &count| {
+            for n in part * 5000..(part + 1) * 5000 {
+                if is_prime(n) {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }).unwrap();
+    }
+    pool.join();
+    println!("{} primes below 100000", count.load(Ordering::Relaxed));
+
+    // A mutex is for everything else. What happens without it?
+    let balance = 0;
+    let mutex = Mutex::new();
+    let clerks: Vector<JoinHandle<()>> = Vector::new();
+    defer clerks.free();
+    for _i in 0..4 {
+        clerks.push(spawn(|&balance, &mutex| {
+            for _j in 0..10000 {
+                mutex.lock();
+                balance += 1;
+                mutex.unlock();
+            }
+        }));
+    }
+    for clerk in clerks.iter_mut() {
+        clerk.join().unwrap();
+    }
+    println!("the balance is {}", balance);
+}

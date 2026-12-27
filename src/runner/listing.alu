@@ -5,6 +5,7 @@
 //! to, gives everything the name that it has in the source code, and notes which line it is from
 //! (which takes the debug information, so it has to be compiled with `-g`).
 
+use std::cmp::stable_sort_by_key;
 use std::collections::{HashMap, HashSet, Vector};
 use std::option::try;
 use std::string::{
@@ -59,6 +60,8 @@ struct _Block {
     name: &[u8],
     is_function: bool,
     is_kept: bool,
+    /// Where it is in the program's source code, or 0
+    source_line: u32,
     lines: Vector<_Line>,
 }
 
@@ -79,6 +82,7 @@ impl _Blocks {
             name: name,
             is_function: is_function,
             is_kept: is_function && (everything || _is_own(name)),
+            source_line: 0,
             lines: Vector::new(),
         });
         if !is_function {
@@ -88,7 +92,16 @@ impl _Blocks {
     }
 
     fn add(self: &mut _Blocks, block: usize, text: &[u8], source_line: u32) {
-        self.blocks[block].lines.push(_Line { text: text, source_line: source_line });
+        let block = &self.blocks[block];
+        // (The first instructions are the function's own, before anything that is inlined.)
+        if block.source_line == 0 {
+            block.source_line = source_line;
+            // What has `#[export]` has a plain name.
+            if source_line != 0 && block.is_function && block.lines.len() == 1 && !block.name.starts_with("_ZN") {
+                block.is_kept = true;
+            }
+        }
+        block.lines.push(_Line { text: text, source_line: source_line });
     }
 
     /// Keep what is referred to in what is kept, and return all the names in that.
@@ -233,7 +246,11 @@ fn _write_demangled(out: &mut StringBuf, line: &[u8]) {
 fn _finish(blocks: &mut _Blocks, listing: &mut Listing) {
     let used = blocks.follow();
     defer used.free();
-    // The functions first, and then the data.
+    // The functions first, in the order of the source code and then those from elsewhere, and then the
+    // data.
+    blocks.blocks[..].stable_sort_by_key(|block: &_Block| -> u32 {
+        if block.source_line == 0 { u32::max_value() } else { block.source_line }
+    });
     for is_function in [true, false] {
         for block in blocks.blocks.iter_ref() {
             if !block.is_kept || block.is_function != is_function {
@@ -443,6 +460,11 @@ fn llvm_ir(text: &[u8], everything: bool) -> Listing {
         let name = symbols.next().unwrap_or("");
         let block = blocks.start(name, is_function, everything);
         blocks.add(block, _without_attachments(line), 0);
+        let function_info = metadata.get(&_number_after(line, "!dbg !"));
+        let file = function_info.and_then(|&metadata, info: _Metadata| -> Option<_Metadata> { metadata.get(&info.file) });
+        if is_function && !name.starts_with("_ZN") && file.is_some() && file.unwrap().is_own_file {
+            blocks.blocks[block].is_kept = true;
+        }
         if is_function {
             function = Option::some(block);
         }

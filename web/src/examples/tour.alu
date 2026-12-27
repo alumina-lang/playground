@@ -1,0 +1,74 @@
+//! A quick tour. Point at any name to see what it is.
+
+use std::string::{split_whitespace, to_upper};
+
+enum Kind {
+    Planet,
+    Moon,
+}
+
+struct Body {
+    name: &[u8],
+    kind: Kind,
+    radius_km: f64,
+}
+
+impl Body {
+    use std::fmt::{Formatter, Result, write};
+
+    // Functions with `self` are called like methods...
+    fn volume(self: &Body) -> f64 {
+        4.0 / 3.0 * 3.14159265 * self.radius_km * self.radius_km * self.radius_km
+    }
+
+    // ...and this one says how to print it.
+    fn fmt<F: Formatter<F>>(self: &Body, f: &mut F) -> Result {
+        let kind = switch self.kind {
+            Kind::Planet => "planet",
+            Kind::Moon => "moon",
+            _ => unreachable!(),
+        };
+        write!(f, "{} (a {})", self.name, kind)
+    }
+}
+
+/// Generic functions say what they need of a type.
+fn largest<T, K: std::cmp::Comparable<K>, F: Fn(&T) -> K>(items: &[T], key: F) -> &T {
+    let best = &items[0];
+    for item in items.iter_ref() {
+        if key(item) > key(best) {
+            best = item;
+        }
+    }
+    best
+}
+
+fn main() {
+    let bodies = [
+        Body { name: "Earth", kind: Kind::Planet, radius_km: 6371.0 },
+        Body { name: "Moon", kind: Kind::Moon, radius_km: 1737.4 },
+        Body { name: "Mars", kind: Kind::Planet, radius_km: 3389.5 },
+    ];
+
+    for body in bodies[..].iter_ref() {
+        println!("{}", *body);
+    }
+
+    let big = bodies[..].largest(|b: &Body| -> f64 { b.radius_km });
+    println!("The largest is {}.", big.name);
+
+    // Everything is an expression.
+    let ratio = {
+        let (earth, moon) = (&bodies[0], &bodies[1]);
+        earth.volume() / moon.volume()
+    };
+    println!("{} moons fit into the Earth.", ratio as i32);
+
+    // Strings are slices of bytes. Any function can be called like a method.
+    for word in "so long and thanks for all the fish".split_whitespace() {
+        print!("{}{} ", word[0].to_upper().char(), word[1..]);
+    }
+    println!("");
+}
+
+use std::fmt::char;

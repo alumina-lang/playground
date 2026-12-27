@@ -1,0 +1,57 @@
+//! Programs run on Linux, with a file system and the usual commands. (Only
+//! there is no network, and everything is gone afterwards.)
+
+use std::fmt::writeln;
+use std::fs::{File, FileAttr, Path, read_directory};
+use std::io::{BufferedReader, Error, lines};
+use std::process::{Command, Stdio, env};
+use std::string::{starts_with, trim};
+
+fn run(program: &[u8], args: &[&[u8]]) -> Result<(), Error> {
+    let child = Command::new(Path::new(program)).args(args).stdout(Stdio::Piped).spawn()?;
+    let output = child.wait_with_output()?;
+    defer output.free();
+
+    print!("$ {}", program);
+    for arg in args {
+        print!(" {}", arg);
+    }
+    println!("\n{}", output.stdout[..].trim());
+    Result::ok(())
+}
+
+fn main() -> Result<(), Error> {
+    run("uname", &["-a"])?;
+    run("sh", &["-c", "seq 1 100 | awk '{ sum += $1 } END { print sum }'"])?;
+
+    println!("I am {} and live in {}", env().get("USER").unwrap_or("nobody"), env().get("HOME").unwrap_or("/"));
+
+    // Write a file, and ask the system about it
+    let path = Path::new("notes.txt");
+    {
+        let file = File::create(path)?;
+        defer file.close();
+        for i in 1..=3 {
+            writeln!(&file, "note {}", i)?;
+        }
+    }
+    println!("{} has {} bytes", path, FileAttr::from_path(path)?.size());
+    run("wc", &["-l", "notes.txt"])?;
+
+    // Everything is a file.
+    let file = File::open(Path::new("/proc/self/status"))?;
+    defer file.close();
+    let reader = BufferedReader::new(&file, 4096);
+    defer reader.free();
+    let status = reader.lines();
+    defer status.free();
+    println!("");
+    for line in status {
+        let line = line?;
+        if line.starts_with("Pid") || line.starts_with("VmRSS") || line.starts_with("Seccomp:") {
+            println!("{}", line);
+        }
+    }
+
+    Result::ok(())
+}

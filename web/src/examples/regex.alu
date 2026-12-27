@@ -1,0 +1,48 @@
+use std::collections::HashMap;
+use std::concat;
+use std::regex::Regex;
+use std::string::lines;
+
+const LOG: &[u8] = concat!(
+    "192.0.2.17 - GET /index.html 200 5120\n",
+    "198.51.100.4 - GET /logo.svg 200 811\n",
+    "192.0.2.17 - POST /login 403 96\n",
+    "203.0.113.9 - GET /admin.php 404 153\n",
+    "203.0.113.9 - GET /wp-login.php 404 153\n",
+    "something else entirely\n",
+    "192.0.2.17 - GET /about.html 200 2048\n",
+);
+
+fn main() {
+    let request = Regex::compile("^([\\d.]+) - (GET|POST) (\\S+) (\\d{3}) (\\d+)$").unwrap();
+    defer request.free();
+
+    let traffic: HashMap<&[u8], i32> = HashMap::new();
+    defer traffic.free();
+
+    for line in LOG.lines() {
+        let captures = request.captures(line);
+        if captures.is_none() {
+            println!("?    {}", line);
+            continue;
+        }
+
+        let captures = captures.unwrap();
+        // (`defer` would wait until the end of the function.)
+        let address = captures.get(1).unwrap();
+        let path = captures.get(3).unwrap();
+        let status = i32::parse(captures.get(4).unwrap()).unwrap();
+        let size = i32::parse(captures.get(5).unwrap()).unwrap();
+        captures.free();
+
+        if status >= 400 {
+            println!("{}  {} wanted {}", status, address, path);
+        }
+        *traffic.get_or_insert(address, 0) += size;
+    }
+
+    println!("");
+    for (address, bytes) in traffic {
+        println!("{} bytes for {}", bytes, address);
+    }
+}

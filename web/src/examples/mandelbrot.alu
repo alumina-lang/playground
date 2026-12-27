@@ -1,0 +1,63 @@
+//! Two pixels per character, with the upper half of the block in one color and
+//! the lower half in another.
+
+use std::io::{BufferedWriter, Error, StdioStream};
+use std::fmt::write;
+
+const MAX: i32 = 200;
+
+/// The number of steps until it escapes, smoothed out
+fn escape(cx: f64, cy: f64) -> f64 {
+    let (x, y) = (0.0f64, 0.0f64);
+    for i in 0..MAX {
+        let (x2, y2) = (x * x, y * y);
+        if x2 + y2 > 256.0 {
+            return i as f64 + 1.0 - ((x2 + y2).log2() / 2.0).log2();
+        }
+        y = 2.0 * x * y + cy;
+        x = x2 - y2 + cx;
+    }
+    -1.0
+}
+
+fn color(steps: f64) -> (i32, i32, i32) {
+    if steps < 0.0 {
+        return (0, 0, 0);
+    }
+    macro wave($shift) {
+        (127.5 + 127.5 * (3.0 + steps * 0.15 + $shift).cos()) as i32
+    }
+    (wave!(0.0), wave!(0.6), wave!(1.0))
+}
+
+fn main() -> Result<(), Error> {
+    // As large as the terminal is
+    let size: libc::winsize;
+    let (columns, rows) = (80, 24);
+    if libc::ioctl(1, libc::TIOCGWINSZ, &size) == 0 && size.ws_col > 0 {
+        columns = size.ws_col as i32;
+        rows = size.ws_row as i32 - 1;
+    }
+
+    let writer = BufferedWriter::new(&StdioStream::stdout(), 65536);
+    defer writer.free();
+
+    // All of it has to fit, whatever the shape of the terminal is.
+    let (scale, scale_y) = (3.2 / columns as f64, 1.3 / rows as f64);
+    if scale_y > scale {
+        scale = scale_y;
+    }
+    macro pixel($x, $y) {
+        color(escape(($x - columns / 2) as f64 * scale - 0.6, ($y - rows) as f64 * scale))
+    }
+
+    for y in 0..rows {
+        for x in 0..columns {
+            let (r, g, b) = pixel!(x, y * 2);
+            let (r2, g2, b2) = pixel!(x, y * 2 + 1);
+            write!(&writer, "\x1b[38;2;{};{};{}m\x1b[48;2;{};{};{}m▀", r, g, b, r2, g2, b2).map_err(Error::from_fmt)?;
+        }
+        write!(&writer, "\x1b[0m\n").map_err(Error::from_fmt)?;
+    }
+    writer.flush()
+}

@@ -1,0 +1,56 @@
+//! What is left of iterators, closures and generics once the optimizer is done
+//! with them? Lines of the same color belong together: point at one.
+//! (`#[export]` keeps a function as it is, for others to call.)
+
+/// Gauss would be proud: there is no loop at all in the assembly.
+#[export]
+fn sum_below(n: u64) -> u64 {
+    let total = 0u64;
+    for i in 0..n {
+        total += i;
+    }
+    total
+}
+
+/// Several numbers at a time, although nothing here says so
+#[export]
+fn dot(a: &[i32], b: &[i32]) -> i32 {
+    a.iter()
+        .zip(&b.iter())
+        .map(|p: (i32, i32)| -> i32 { p.0 * p.1 })
+        .reduce(0, |x: i32, y: i32| -> i32 { x + y })
+}
+
+/// Counts the bits one by one. The processor knows an instruction for it.
+#[export]
+fn count_ones(x: u64) -> u32 {
+    let count = 0u32;
+    while x != 0 {
+        x &= x - 1;
+        count += 1;
+    }
+    count
+}
+
+/// A division, without a division
+#[export]
+fn divide_by_ten(x: u32) -> u32 {
+    x / 10
+}
+
+/// Calculated by the compiler
+const FACTORIAL: u64 = {
+    let result = 1u64;
+    for i in 2u64..=20 {
+        result *= i;
+    }
+    result
+};
+
+fn main() {
+    println!("{}", sum_below(101));
+    println!("{}", dot(&[1, 2, 3], &[4, 5, 6]));
+    println!("{}", count_ones(255));
+    println!("{}", divide_by_ten(1234));
+    println!("{}", FACTORIAL);
+}

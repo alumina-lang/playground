@@ -28,11 +28,11 @@ export class Terminal {
     private readonly parent: HTMLElement,
     onInput: (text: string) => void,
     onResize: (rows: number, cols: number) => void,
+    onPlace: (line: number, column: number) => void,
   ) {
     this.terminal = new XTerm({
       fontFamily: '"Source Code Pro", monospace',
       fontSize: 13,
-      lineHeight: 1.25,
       scrollback: 10000,
       cursorStyle: "bar",
       cursorInactiveStyle: "none",
@@ -43,6 +43,17 @@ export class Terminal {
     this.terminal.loadAddon(this.fitting);
     this.terminal.onData(onInput);
     this.terminal.onResize(({ rows, cols }) => onResize(rows, cols));
+    this.terminal.registerLinkProvider({
+      // Places in the program, as in the message of a panic
+      provideLinks: (y, callback) => {
+        const text = this.terminal.buffer.active.getLine(y - 1)?.translateToString() ?? "";
+        callback([...text.matchAll(/\bmain\.alu:(\d+):(\d+)/g)].map((match) => ({
+          text: match[0],
+          range: { start: { x: match.index + 1, y }, end: { x: match.index + match[0].length, y } },
+          activate: () => onPlace(Number(match[1]), Number(match[2])),
+        })));
+      },
+    });
     onThemeChange(() => (this.terminal.options.theme = isDark() ? DARK : LIGHT));
     new ResizeObserver(() => this.fit()).observe(parent);
   }

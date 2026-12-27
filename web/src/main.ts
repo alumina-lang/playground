@@ -35,6 +35,8 @@ type View = "code" | "output" | "asm" | "llvm-ir";
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
 const isWide = matchMedia("(min-width: 900px)");
+/** Whether there is no place for the button that chooses how it is compiled */
+const isNarrow = matchMedia("(max-width: 559px)");
 
 // -- What there is on the page --
 
@@ -45,6 +47,8 @@ let resultView: Exclude<View, "code"> = "output";
 let connection: Connection | undefined;
 let lastResult: Result | undefined;
 let analysis: Analysis | undefined;
+/** What was last chosen for this program, which the button does again */
+let preferred: "run" | "test" = "run";
 
 const progress = find("progress");
 const statusProblems = find<HTMLButtonElement>("status-problems");
@@ -82,6 +86,7 @@ const library = new Library(analyzer, () => editor.focus());
 const listing = new Listing(editor);
 const output = new Output(
   (diagnostic) => goTo(diagnostic),
+  (line, column) => goToPlace(line, column),
   (test, isGood) => showTestResult(editor, test, isGood),
   (text) => connection?.write(text),
   (rows, cols) => connection?.resize(rows, cols),
@@ -112,6 +117,14 @@ function goTo(diagnostic: Diagnostic): void {
   library.close();
   if (!isWide.matches) show("code");
   reveal(editor, diagnostic.range.from);
+}
+
+function goToPlace(line: number, column: number): void {
+  if (line > editor.state.doc.lines) return;
+  library.close();
+  if (!isWide.matches) show("code");
+  const { from, to } = editor.state.doc.line(line);
+  reveal(editor, Math.min(from + column - 1, to));
 }
 
 function showStatus(): void {
@@ -176,11 +189,13 @@ statusProblems.onclick = () => {
 
 // -- Running --
 
-/** `run`, unless there are only tests */
-function defaultAction(): Action {
-  const symbols = analysis?.symbols ?? [];
+function defaultAction(): "run" | "test" {
+  // (Until it is analyzed, there is no telling.)
+  if (!analysis) return preferred;
+  const { symbols } = analysis;
   const hasMain = symbols.some(({ name, depth, kind }) => name === "main" && depth === 0 && kind === "function");
-  return !hasMain && symbols.some(({ isTest }) => isTest) ? "test" : "run";
+  const hasTests = symbols.some(({ isTest }) => isTest);
+  return hasTests && (!hasMain || preferred === "test") ? "test" : "run";
 }
 
 function showRunButton(): void {
@@ -219,6 +234,7 @@ function start(action: Action, test?: string): void {
     return;
   }
   if (test) job.args = ["--filter", test];
+  else if (action !== "check") preferred = action;
   show("output");
   output.start();
   if (action === "test" && !test) clearTestResults(editor);
@@ -277,13 +293,16 @@ find("run-menu").onclick = () => {
     { name: "Assembly", detail: "what the processor gets", action: () => show("asm") },
     { name: "LLVM IR", detail: "what the optimizer gets", action: () => show("llvm-ir") },
     "separator",
+    ...(isNarrow.matches ? [{ name: "How it is compiled" }, ...profileItems(), "separator" as const] : []),
     element("label", { class: "menu-field" }, "Arguments", input),
   ]);
 };
 
-find("profile").onclick = () => showMenu(find("profile"), PROFILES.map(({ id, name, detail }) => ({
+const profileItems = () => PROFILES.map(({ id, name, detail }) => ({
   name, detail, isChecked: id === settings.profile, action: () => setProfile(id),
-})));
+}));
+
+find("profile").onclick = () => showMenu(find("profile"), profileItems());
 
 function setProfile(profile: typeof settings.profile): void {
   change({ profile });
@@ -353,7 +372,8 @@ async function openExample(example: Example): Promise<void> {
   const before = editor.state.doc.toString();
   setText(editor, source, "input.example");
   history.replaceState(null, "", example.id === "hello" ? "/" : `/?example=${example.id}`);
-  if (example.profile) setProfile(example.profile);
+  setProfile(example.profile ?? "debug");
+  preferred = example.action === "test" ? "test" : "run";
   const isWorthKeeping = before.trim() !== "" && before !== source && !(await isExample(before));
   if (isWorthKeeping) toast(`This is “${example.name}” now.`, { name: "Undo", run: () => undo(editor) });
   if (example.action === "asm") show("asm");
@@ -435,6 +455,7 @@ async function openShare(id: string): Promise<void> {
   const shared = await getShare(id);
   setText(editor, shared.source);
   save.cancel();
+  preferred = shared.action === "test" ? "test" : "run";
   change({ profile: profileOf(shared), args: shared.action === "run" ? (shared.args ?? []).map(quote).join(" ") : settings.args });
   showProfile();
   if (shared.result) {
@@ -478,7 +499,7 @@ find("more").onclick = () => showMenu(find("more"), [
 
 function showShortcuts(): void {
   const rows: [string, string][] = [
-    [`${MOD}Enter`, "Run the program, or its tests if that is all there is"],
+    [`${MOD}Enter`, "Run the program, or its tests if that is what you last did"],
     [`${MOD}Shift+Enter`, "Run the tests"],
     ["Ctrl+Space", "Suggest something"],
     ["F12", `Go to the definition (or ${isMac ? "⌘" : "Ctrl"}-click), also in the standard library`],

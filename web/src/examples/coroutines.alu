@@ -1,0 +1,80 @@
+//! A function with `fn*` can `yield` a value, and continues from there when
+//! the next one is wanted.
+
+fn* fibonacci() -> Coroutine<i64> {
+    let (a, b) = (0i64, 1i64);
+    loop {
+        yield a;
+        let next = a + b;
+        a = b;
+        b = next;
+    }
+}
+
+struct Tree {
+    value: i32,
+    left: &Tree,
+    right: &Tree,
+}
+
+/// Walking through a tree is easy with recursion, and so is this.
+fn* in_order(tree: &Tree) -> Coroutine<i32> {
+    if tree != null {
+        let left = in_order(tree.left);
+        defer left.close();
+        for value in left {
+            yield value;
+        }
+        yield tree.value;
+        let right = in_order(tree.right);
+        defer right.close();
+        for value in right {
+            yield value;
+        }
+    }
+}
+
+/// Values go in as well: `yield` has what was sent.
+fn* running_average() -> Coroutine<f64, f64> {
+    let (sum, count) = (0.0, 0);
+    let average = 0.0;
+    loop {
+        let value = yield average;
+        sum += value;
+        count += 1;
+        average = sum / count as f64;
+    }
+}
+
+fn main() {
+    // There are infinitely many, but only as many as needed are computed.
+    let numbers = fibonacci();
+    defer numbers.close();
+    for n in numbers {
+        if n > 1000 {
+            break;
+        }
+        print!("{} ", n);
+    }
+    println!("");
+
+    let (one, three) = (Tree { value: 1, left: null, right: null }, Tree { value: 3, left: null, right: null });
+    let two = Tree { value: 2, left: &one, right: &three };
+    let five = Tree { value: 5, left: null, right: null };
+    let tree = Tree { value: 4, left: &two, right: &five };
+
+    let values = in_order(&tree);
+    defer values.close();
+    for value in values {
+        print!("{} ", value);
+    }
+    println!("");
+
+    let average = running_average();
+    defer average.close();
+    average.send(0.0); // (Up to the first `yield`)
+    for value in [10.0, 20.0, 60.0] {
+        print!("{} ", average.send(value).unwrap());
+    }
+    println!("");
+}

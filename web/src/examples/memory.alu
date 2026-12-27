@@ -1,0 +1,67 @@
+//! Memory is managed by hand, with `defer` to not forget about it.
+
+use std::collections::Vector;
+use std::mem::{alloc, free};
+use std::string::StringBuf;
+
+struct Node {
+    value: i32,
+    next: &mut Node,
+}
+
+fn push(list: &mut Node, value: i32) -> &mut Node {
+    let node: &mut Node = alloc();
+    *node = Node { value: value, next: list };
+    node
+}
+
+fn free_all(list: &mut Node) {
+    while list != null {
+        let next = list.next;
+        free(list);
+        list = next;
+    }
+}
+
+/// Takes over the string, so it has to free it.
+fn consume(text: StringBuf) {
+    defer text.free();
+    println!("consumed: {}", text);
+}
+
+fn main() {
+    let list: &mut Node = null;
+    // This happens at the end of the function, however it is left.
+    defer free_all(list);
+
+    for i in 0..5 {
+        list = push(list, i * i);
+    }
+    let node = list;
+    while node != null {
+        print!("{} -> ", node.value);
+        node = node.next;
+    }
+    println!("null");
+
+    let text = StringBuf::from_slice("Hello");
+    defer text.free();
+    text.extend_from_slice(", heap");
+
+    // `move` hands over the memory and leaves an empty string behind, so
+    // nothing is freed twice.
+    consume(text.move());
+    println!("left: `{}`", text);
+
+    // Collections can free what is in them, too.
+    let words: Vector<StringBuf> = Vector::new();
+    defer words.free_all();
+    for word in ["one", "two", "three"] {
+        words.push(StringBuf::from_slice(word));
+    }
+    println!("{} words, {} bytes for the vector itself", words.len(), words.capacity() * std::mem::size_of::<StringBuf>());
+
+    // In a debug build, this is caught. (In C, it would print who knows what.)
+    let index = words.len();
+    println!("{}", words[index]);
+}

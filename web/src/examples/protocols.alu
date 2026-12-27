@@ -1,0 +1,70 @@
+//! A protocol is a list of functions that a type has to have. It can bring
+//! some of its own, which a type gets with `mixin`.
+
+use std::collections::Vector;
+
+protocol Shape<Self> {
+    fn area(self: &Self) -> f64;
+    fn name(self: &Self) -> &[u8];
+
+    fn describe(self: &Self) {
+        println!("{} with an area of {}", self.name(), self.area());
+    }
+}
+
+struct Circle { radius: f64 }
+
+impl Circle {
+    fn area(self: &Circle) -> f64 { 3.14159265 * self.radius * self.radius }
+    fn name(self: &Circle) -> &[u8] { "a circle" }
+
+    mixin Shape<Circle>;
+}
+
+struct Triangle { a: f64, b: f64, c: f64 }
+
+impl Triangle {
+    fn area(self: &Triangle) -> f64 {
+        let s = (self.a + self.b + self.c) / 2.0;
+        (s * (s - self.a) * (s - self.b) * (s - self.c)).sqrt()
+    }
+
+    fn name(self: &Triangle) -> &[u8] { "a triangle" }
+
+    // It can have its own version of what the protocol brings.
+    fn describe(self: &Triangle) {
+        println!("a triangle with sides {}, {} and {}", self.a, self.b, self.c);
+    }
+
+    mixin Shape<Triangle>;
+}
+
+/// Static dispatch: the compiler makes a copy for each pair of types, and can
+/// inline them.
+fn larger_area<A: Shape<A>, B: Shape<B>>(a: &A, b: &B) -> f64 {
+    if a.area() > b.area() { a.area() } else { b.area() }
+}
+
+/// Dynamic dispatch: a `dyn` pointer knows its functions at run time, so
+/// different types can be in the same vector.
+fn describe_all(shapes: &[&dyn Shape<Self>]) {
+    for shape in shapes {
+        shape.describe();
+    }
+}
+
+fn main() {
+    let circle = Circle { radius: 1.5 };
+    let triangle = Triangle { a: 3.0, b: 4.0, c: 5.0 };
+
+    println!("the larger one has {}", larger_area(&circle, &triangle));
+
+    let shapes: Vector<&dyn Shape<Self>> = Vector::new();
+    defer shapes.free();
+    shapes.push(&circle);
+    shapes.push(&triangle);
+    describe_all(shapes[..]);
+
+    // larger_area(&circle, &42);
+    // ^ Uncomment it to see what the compiler thinks of that.
+}
