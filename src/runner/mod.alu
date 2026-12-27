@@ -8,7 +8,7 @@
 
 use std::io::{Error, Result};
 use std::collections::Vector;
-use std::string::{StringBuf, contains};
+use std::string::{StringBuf, contains, rfind};
 use std::time::Instant;
 use std::fmt::format;
 use json::JsonValue;
@@ -21,8 +21,9 @@ use runner::supervisor::{Supervisor, Limits, Outcome, Reason};
 
 const MIB: u64 = 1 << 20;
 
-/// The longest compiler output, assembly etc. that is sent, in bytes
-const MAX_ARTIFACT: usize = 3 << 20;
+/// How much assembly or LLVM IR is read, and how much of that is sent once it is tidied up
+const MAX_ARTIFACT: usize = 24 << 20;
+const MAX_LISTING: usize = 1 << 20;
 
 struct Runner {
     port: u16,
@@ -212,6 +213,10 @@ impl Runner {
         if runs && self.link_args.len() > 0 {
             args.extend_from_slice(&["--link-args", self.link_args]);
         }
+        if artifact.len() > 0 {
+            // (For the lines that everything is from)
+            args.push("-g");
+        }
         if action != "check" {
             args.extend_from_slice(&["-o", if runs { "/work/main" } else { artifact }]);
         }
@@ -244,13 +249,30 @@ impl Runner {
         }
 
         if artifact.len() > 0 {
+            _send_stage(client, "listing");
             let text = files::read(artifact, MAX_ARTIFACT)?;
             defer text.free();
+            // (The program's own functions, unless it asks for those of the library too)
+            let everything = runner::bool_field(request, "library", false);
+            let listing = if action == "asm" {
+                listing::assembly(text[..], everything)
+            } else {
+                listing::llvm_ir(text[..], everything)
+            };
+            defer listing.free();
+
+            let is_truncated = text.len() == MAX_ARTIFACT;
+            if listing.text.len() > MAX_LISTING {
+                is_truncated = true;
+                listing.text.truncate(listing.text[..MAX_LISTING].rfind("\n").unwrap_or(0) + 1);
+                listing.lines.truncate(listing.text[..].iter().filter(|c: u8| -> bool { c == '\n' }).count());
+            }
             _send(client, object!(
                 ("type", "artifact"),
                 ("kind", action),
-                ("truncated", text.len() == MAX_ARTIFACT),
-                ("text", text[..] as &[u8]),
+                ("truncated", is_truncated),
+                ("text", listing.text[..] as &[u8]),
+                ("lines", _lines(listing.lines[..])),
             ));
         }
         if !runs {
@@ -418,6 +440,14 @@ fn _send_outcome(client: &mut Channel, kind: &[u8], outcome: &Outcome, output: &
         ("memory", outcome.peak_memory),
         ("output", output),
     ));
+}
+
+fn _lines(lines: &[u32]) -> JsonValue {
+    let values: Vector<JsonValue> = Vector::with_capacity(lines.len());
+    for line in lines {
+        values.push(JsonValue::number(line));
+    }
+    JsonValue::array(values)
 }
 
 /// A string in a JSON object, or something else if there is none.

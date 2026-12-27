@@ -45,6 +45,7 @@ fn canonical(request: &JsonValue) -> Option<JsonValue> {
         ("action", action),
         ("opt", opt),
         ("debug", bool_field(request, "debug", true)),
+        ("library", bool_field(request, "library", false)),
         ("args", JsonValue::array(args)),
     ))
 }

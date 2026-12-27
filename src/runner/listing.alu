@@ -1,0 +1,509 @@
+//! Assembly and LLVM IR, as one would like to read it
+//!
+//! What the compiler writes has all of the standard library that a program uses, and more
+//! directives than instructions. This keeps the program's own functions and the data that they refer
+//! to, gives everything the name that it has in the source code, and notes which line it is from
+//! (which takes the debug information, so it has to be compiled with `-g`).
+
+use std::collections::{HashMap, HashSet, Vector};
+use std::option::try;
+use std::string::{
+    StringBuf, contains, ends_with, find, is_alphanumeric, is_digit, parse_integer, rfind, split, split_once,
+    starts_with, trim, trim_start, trim_end, trim_suffix
+};
+
+/// The module that the program is
+const MODULE: &[u8] = "main::";
+const FILE_NAME: &[u8] = "main.alu";
+
+struct Listing {
+    text: StringBuf,
+    /// For each line of the text, the line in the source code that it is from, or 0
+    lines: Vector<u32>,
+}
+
+impl Listing {
+    fn new() -> Listing {
+        Listing { text: StringBuf::new(), lines: Vector::new() }
+    }
+
+    fn _add(self: &mut Listing, line: &[u8], source_line: u32) {
+        _write_demangled(&self.text, line);
+        if line.starts_with("define ") {
+            self.text.extend_from_slice(" {");
+        }
+        self.text.push('\n');
+        self.lines.push(source_line);
+    }
+
+    /// Add an empty line, unless it is the first one.
+    fn _separate(self: &mut Listing) {
+        if self.lines.len() > 0 {
+            self._add("", 0);
+        }
+    }
+
+    fn free(self: &mut Listing) {
+        self.text.free();
+        self.lines.free();
+    }
+}
+
+struct _Line {
+    text: &[u8],
+    source_line: u32,
+}
+
+/// A function, or something else that has a name
+struct _Block {
+    name: &[u8],
+    is_function: bool,
+    is_kept: bool,
+    lines: Vector<_Line>,
+}
+
+struct _Blocks {
+    blocks: Vector<_Block>,
+    /// By name
+    data: HashMap<&[u8], usize>,
+}
+
+impl _Blocks {
+    fn new() -> _Blocks {
+        _Blocks { blocks: Vector::new(), data: HashMap::new() }
+    }
+
+    fn start(self: &mut _Blocks, name: &[u8], is_function: bool, everything: bool) -> usize {
+        let index = self.blocks.len();
+        self.blocks.push(_Block {
+            name: name,
+            is_function: is_function,
+            is_kept: is_function && (everything || _is_own(name)),
+            lines: Vector::new(),
+        });
+        if !is_function {
+            self.data.insert(name, index);
+        }
+        index
+    }
+
+    fn add(self: &mut _Blocks, block: usize, text: &[u8], source_line: u32) {
+        self.blocks[block].lines.push(_Line { text: text, source_line: source_line });
+    }
+
+    /// Keep what is referred to in what is kept, and return all the names in that.
+    fn follow(self: &mut _Blocks) -> HashSet<&[u8]> {
+        let seen: HashSet<&[u8]> = HashSet::new();
+        let pending: Vector<usize> = Vector::new();
+        defer pending.free();
+        for (i, block) in self.blocks.iter_ref().enumerate() {
+            if block.is_kept {
+                pending.push(i);
+            }
+        }
+        while pending.len() > 0 {
+            let i = pending.pop().unwrap();
+            for line in self.blocks[i].lines {
+                // (What defines a label does not refer to it.)
+                if line.text.contains("\t.ascii") || line.text.contains("\t.asciz") || line.text.starts_with(".L") {
+                    continue;
+                }
+                let symbols = _Symbols { rest: line.text };
+                for symbol in symbols {
+                    if !seen.insert(symbol) {
+                        continue;
+                    }
+                    let data = self.data.get(&symbol);
+                    if data.is_some() && !self.blocks[data.unwrap()].is_kept {
+                        self.blocks[data.unwrap()].is_kept = true;
+                        pending.push(data.unwrap());
+                    }
+                }
+            }
+        }
+        seen
+    }
+
+    fn free(self: &mut _Blocks) {
+        for block in self.blocks.iter_mut() {
+            block.lines.free();
+        }
+        self.blocks.free();
+        self.data.free();
+    }
+}
+
+/// The names in a line, without the quotes that some have around them
+struct _Symbols {
+    rest: &[u8],
+}
+
+impl _Symbols {
+    use std::iter::{Iterator, IteratorExt};
+
+    fn next(self: &mut _Symbols) -> Option<&[u8]> {
+        let i = 0usize;
+        while i < self.rest.len() {
+            if self.rest[i] == '"' {
+                let end = self.rest[i + 1..].find("\"")?;
+                let symbol = self.rest[i + 1..i + 1 + end];
+                self.rest = self.rest[i + end + 2..];
+                return Option::some(symbol);
+            }
+            if _is_symbol_char(self.rest[i]) {
+                let end = i;
+                while end < self.rest.len() && _is_symbol_char(self.rest[end]) {
+                    end += 1;
+                }
+                let symbol = self.rest[i..end];
+                self.rest = self.rest[end..];
+                return Option::some(symbol);
+            }
+            i += 1;
+        }
+        self.rest = "";
+        Option::none()
+    }
+
+    mixin IteratorExt<_Symbols, &[u8]>;
+}
+
+fn _is_symbol_char(c: u8) -> bool {
+    is_alphanumeric(c) || c == '_' || c == '.' || c == '$'
+}
+
+/// Whether a function is one of the program itself
+fn _is_own(name: &[u8]) -> bool {
+    let demangled = StringBuf::new();
+    defer demangled.free();
+    _demangle(name, &demangled) && demangled[..].starts_with(MODULE)
+}
+
+/// `_ZN4main3fooE` is `main::foo`.
+fn _demangle(name: &[u8], out: &mut StringBuf) -> bool {
+    if !name.starts_with("_ZN") {
+        return false;
+    }
+    let start = out.len();
+    let rest = name[3..];
+    while rest.len() > 0 && rest[0] != 'E' {
+        let digits = 0usize;
+        while digits < rest.len() && is_digit(rest[digits]) {
+            digits += 1;
+        }
+        let len = parse_integer::<usize>(rest[..digits], 10).unwrap_or(0);
+        if len == 0 || digits + len > rest.len() {
+            out.truncate(start);
+            return false;
+        }
+        if out.len() > start {
+            out.extend_from_slice("::");
+        }
+        out.extend_from_slice(rest[digits..digits + len]);
+        rest = rest[digits + len..];
+    }
+    // (LLVM adds a suffix to parts of functions.)
+    if rest.len() > 1 {
+        out.extend_from_slice(rest[1..]);
+    }
+    true
+}
+
+fn _write_demangled(out: &mut StringBuf, line: &[u8]) {
+    let i = 0usize;
+    while i < line.len() {
+        let is_quoted = line[i] == '"';
+        let start = if is_quoted { i + 1 } else { i };
+        if !line[start..].starts_with("_ZN") || i > 0 && _is_symbol_char(line[i - 1]) {
+            out.push(line[i]);
+            i += 1;
+            continue;
+        }
+        let end = start;
+        while end < line.len() && (is_quoted && line[end] != '"' || !is_quoted && _is_symbol_char(line[end])) {
+            end += 1;
+        }
+        if !_demangle(line[start..end], out) {
+            out.extend_from_slice(line[i..if is_quoted { end + 1 } else { end }]);
+        }
+        i = if is_quoted { end + 1 } else { end };
+    }
+}
+
+fn _finish(blocks: &mut _Blocks, listing: &mut Listing) {
+    let used = blocks.follow();
+    defer used.free();
+    // The functions first, and then the data.
+    for is_function in [true, false] {
+        for block in blocks.blocks.iter_ref() {
+            if !block.is_kept || block.is_function != is_function {
+                continue;
+            }
+            if is_function || block.lines.len() > 1 {
+                listing._separate();
+            }
+            for line in block.lines {
+                // Labels that nothing jumps to
+                if line.text.starts_with(".L") && line.text.ends_with(":") && is_function
+                    && !used.contains(&(line.text[..line.text.len() - 1] as &[u8])) {
+                    continue;
+                }
+                listing._add(line.text, line.source_line);
+            }
+        }
+    }
+}
+
+/// Assembly as LLVM writes it for ELF targets. With `everything`, also the library's functions.
+fn assembly(text: &[u8], everything: bool) -> Listing {
+    let blocks = _Blocks::new();
+    defer blocks.free();
+    let listing = Listing::new();
+
+    let block: Option<usize> = Option::none();
+    let is_code = true;
+    let is_debug_info = false;
+    // The number of the program's file, and the line of the current instruction
+    let file: &[u8] = "";
+    let source_line = 0u32;
+
+    for line in split(text, "\n") {
+        let line = line.trim_end();
+        if line.is_empty() || line[0] == '#' {
+            continue;
+        }
+        let is_directive = line.starts_with("\t.");
+        let word = line.trim_start();
+        let space = word.find("\t");
+        let operands: &[u8] = if space.is_some() { word[space.unwrap() + 1..] } else { "" };
+        let word = if space.is_some() { word[..space.unwrap()] } else { word };
+
+        if is_directive {
+            switch word {
+                ".text" => {
+                    is_code = true;
+                    is_debug_info = false;
+                }
+                ".data", ".bss" => {
+                    is_code = false;
+                    is_debug_info = false;
+                }
+                ".section" => {
+                    is_code = operands.starts_with(".text");
+                    is_debug_info = operands.starts_with(".debug") || operands.starts_with("\".debug");
+                }
+                ".file" => {
+                    // .file 1 "directory" "main.alu"
+                    let number = operands.split_once(" ");
+                    if number.is_some() && operands[0] != '"' && operands.ends_with("\"main.alu\"") {
+                        file = number.unwrap().0;
+                    }
+                }
+                ".loc" => {
+                    // .loc 1 30 0 is_stmt 0
+                    let parts = split(operands, " ");
+                    let number = parts.next().unwrap_or("");
+                    let line_number = parse_integer::<u32>(parts.next().unwrap_or(""), 10).unwrap_or(0);
+                    source_line = if !file.is_empty() && number == file { line_number } else { 0u32 };
+                }
+                ".ascii", ".asciz", ".byte", ".short", ".2byte", ".hword", ".long", ".word", ".4byte", ".quad",
+                ".8byte", ".xword", ".octa", ".zero", ".space", ".fill" => {
+                    if block.is_some() && !is_debug_info {
+                        blocks.add(block.unwrap(), line, 0);
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if is_debug_info {
+            continue;
+        }
+
+        if line[0] != '\t' && line[0] != ' ' {
+            let end = line.rfind(":");
+            // (A comment can follow.)
+            let label = line[..end.unwrap_or(line.len())];
+            if label.starts_with(".Ltmp") || label.starts_with(".Lfunc_") || label.starts_with(".Lpcsect") {
+                continue;
+            }
+            let is_local = is_code && label.starts_with(".L");
+            if !is_local {
+                let name = if label.starts_with("\"") { label[1..label.len() - 1] } else { label };
+                block = Option::some(blocks.start(name, is_code, everything));
+                source_line = 0;
+            }
+            if block.is_some() {
+                blocks.add(block.unwrap(), line[..end.map(|i: usize| -> usize { i + 1 }).unwrap_or(line.len())], 0);
+            }
+            continue;
+        }
+        if block.is_some() {
+            blocks.add(block.unwrap(), line, source_line);
+        }
+    }
+
+    _finish(&blocks, &listing);
+    listing
+}
+
+// -- LLVM IR --
+
+/// What is of interest in a line of the metadata, e.g.
+/// `!101 = distinct !DILocation(line: 1694, column: 57, scope: !102, inlinedAt: !114)`
+struct _Metadata {
+    line: u32,
+    scope: u32,
+    inlined_at: u32,
+    file: u32,
+    /// Whether it is the program's file
+    is_own_file: bool,
+}
+
+/// The number after `name`, or 0
+fn _number_after(text: &[u8], name: &[u8]) -> u32 {
+    let start = text.find(name);
+    if start.is_none() {
+        return 0;
+    }
+    let start = start.unwrap() + name.len();
+    let end = start;
+    while end < text.len() && is_digit(text[end]) {
+        end += 1;
+    }
+    parse_integer::<u32>(text[start..end], 10).unwrap_or(0)
+}
+
+fn _read_metadata(text: &[u8]) -> HashMap<u32, _Metadata> {
+    let result: HashMap<u32, _Metadata> = HashMap::new();
+    for line in split(text, "\n") {
+        if !line.starts_with("!") || !line.contains(" !DI") {
+            continue;
+        }
+        result.insert(_number_after(line, "!"), _Metadata {
+            line: _number_after(line, "(line: "),
+            scope: _number_after(line, "scope: !"),
+            inlined_at: _number_after(line, "inlinedAt: !"),
+            file: _number_after(line, "file: !"),
+            is_own_file: line.contains("!DIFile(filename: \"main.alu\""),
+        });
+    }
+    result
+}
+
+/// The line that an instruction is from. If it is from a function of the library that was inlined,
+/// this is where that was called.
+fn _source_line(metadata: &HashMap<u32, _Metadata>, location: u32) -> u32 {
+    for _depth in 0..100 {
+        let found = metadata.get(&location);
+        if found.is_none() {
+            break;
+        }
+        let place = found.unwrap();
+        let scope = metadata.get(&place.scope);
+        let file = scope.and_then(|&metadata, scope: _Metadata| -> Option<_Metadata> { metadata.get(&scope.file) });
+        if file.is_some() && file.unwrap().is_own_file {
+            return place.line;
+        }
+        location = place.inlined_at;
+    }
+    0
+}
+
+/// LLVM IR, like [assembly]
+fn llvm_ir(text: &[u8], everything: bool) -> Listing {
+    let metadata = _read_metadata(text);
+    defer metadata.free();
+    let blocks = _Blocks::new();
+    defer blocks.free();
+    let listing = Listing::new();
+
+    let function: Option<usize> = Option::none();
+    for line in split(text, "\n") {
+        if line.is_empty() || line[0] == '!' || line[0] == ';' {
+            continue;
+        }
+        let source_line = _source_line(&metadata, _number_after(line, "!dbg !"));
+
+        if function.is_some() {
+            if line.trim_start().starts_with("#dbg_") {
+                continue;
+            }
+            blocks.add(function.unwrap(), _without_attachments(line), source_line);
+            if line == "}" {
+                function = Option::none();
+            }
+            continue;
+        }
+        let is_function = line.starts_with("define ");
+        if !is_function && line[0] != '@' && line[0] != '%' {
+            continue;
+        }
+        let symbols = _Symbols { rest: if is_function { line[line.find("@").unwrap_or(0)..] } else { line } };
+        let name = symbols.next().unwrap_or("");
+        let block = blocks.start(name, is_function, everything);
+        blocks.add(block, _without_attachments(line), 0);
+        if is_function {
+            function = Option::some(block);
+        }
+    }
+
+    _finish(&blocks, &listing);
+    listing
+}
+
+/// An instruction without `, !dbg !12` and other references to the metadata, and to attributes
+fn _without_attachments(line: &[u8]) -> &[u8] {
+    if line.starts_with("define ") {
+        // (`Listing::_add` puts the `{` back.)
+        for part in [" !dbg !", " #"] {
+            line = line[..line.rfind(part).unwrap_or(line.len())];
+        }
+        return line.trim_suffix(" {");
+    }
+    let at = line.find(", !");
+    if at.is_some() && !line[..at.unwrap()].contains("\"") {
+        line = line[..at.unwrap()];
+    } else if at.is_some() {
+        let at = line.rfind(", !dbg !");
+        if at.is_some() {
+            line = line[..at.unwrap()];
+        }
+    }
+    // `call void @f() #7`
+    let at = line.rfind(" #");
+    if at.is_some() && line[at.unwrap() + 2..].iter().all(|c: u8| -> bool { is_digit(c) }) {
+        line = line[..at.unwrap()];
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_demangle() {
+        let out = StringBuf::new();
+        defer out.free();
+        _write_demangled(&out, "\tcallq\t\"_ZN4main5print<main::{closure#1}>E\" + _ZN3std1fE.cold");
+        assert_eq!(out[..], "\tcallq\t\"_ZN4main5print<main::{closure#1}>E\" + std::f.cold");
+        out.clear();
+        _write_demangled(&out, "\tcallq\t\"_ZN4main24print<main::{closure#1}>E\", x_ZN3std1fE, _ZN9");
+        assert_eq!(out[..], "\tcallq\tmain::print<main::{closure#1}>, x_ZN3std1fE, _ZN9");
+    }
+
+    #[test]
+    fn test_assembly() {
+        let listing = assembly("\t.file\t\"main.alu\"\n\t.text\n\t.globl\t_ZN4main4mainE\n\t.type\t_ZN4main4mainE,@function\n_ZN4main4mainE:\n.Lfunc_begin0:\n\t.file\t1 \".\" \"main.alu\"\n\t.loc\t1 3 0\n\t.cfi_startproc\n\tpushq\t%rbp\n.Ltmp0:\n\t.loc\t1 4 5 prologue_end\n\tleaq\t.L.str.4(%rip), %rbx\n.LBB0_1:\n\t.file\t2 \"../std\" \"unix.alu\"\n\t.loc\t2 160 85\n\tjmp\t.LBB0_1\n.LBB0_2:\n\tcallq\t_ZN3std3fooE\n.Lfunc_end0:\n\t.size\ta, .b\n\n_ZN3std3fooE:\n\tleaq\t.L.str.5(%rip), %rbx\n\t.section\t.rodata,\"a\"\n.L.str.4:\n\t.asciz\t\"hi .L.str.5\"\n.L.str.5:\n\t.asciz\t\"no\"\n\t.section\t.debug_info\n\t.byte\t1\n", false);
+        defer listing.free();
+        assert_eq!(listing.text[..], "main::main:\n\tpushq\t%rbp\n\tleaq\t.L.str.4(%rip), %rbx\n.LBB0_1:\n\tjmp\t.LBB0_1\n\tcallq\tstd::foo\n\n.L.str.4:\n\t.asciz\t\"hi .L.str.5\"\n");
+        assert_eq!(listing.lines[..], &[0u32, 3, 4, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn test_llvm_ir() {
+        let listing = llvm_ir("; ModuleID = 'main.alu'\n\n%S = type { ptr }\n%T = type { i8 }\n@.str = constant %S { ptr null }\n\ndefine void @_ZN4main4mainE() local_unnamed_addr #0 !dbg !16 {\nentry:\n    #dbg_value(i64 1, !4, !DIExpression(), !5)\n  %a = load ptr, ptr @.str, align 8, !dbg !20, !tbaa !9\n  call void @\"_ZN3std6f<i32>E\"(), !dbg !21\n  call void @g() #7\n  ret void\n}\n\ndefine internal void @\"_ZN3std6f<i32>E\"() #1 !dbg !17 {\n  ret void\n}\n!1 = !DIFile(filename: \"main.alu\", directory: \".\")\n!2 = !DIFile(filename: \"mod.alu\", directory: \"std\")\n!16 = distinct !DISubprogram(name: \"main\", scope: !18, file: !1, line: 30)\n!17 = distinct !DISubprogram(name: \"f\", scope: !18, file: !2, line: 30)\n!20 = !DILocation(line: 7, column: 1, scope: !16)\n!21 = !DILocation(line: 8, column: 1, scope: !17, inlinedAt: !22)\n!22 = distinct !DILocation(line: 9, column: 1, scope: !16)\n", false);
+        defer listing.free();
+        assert_eq!(listing.text[..], "define void @main::main() local_unnamed_addr {\nentry:\n  %a = load ptr, ptr @.str, align 8\n  call void @std::f<i32>()\n  call void @g()\n  ret void\n}\n%S = type { ptr }\n@.str = constant %S { ptr null }\n");
+        assert_eq!(listing.lines[..], &[0u32, 0, 7, 9, 0, 0, 0, 0, 0]);
+    }
+}
