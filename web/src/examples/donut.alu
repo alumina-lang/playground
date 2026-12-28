@@ -1,4 +1,5 @@
-//! A spinning torus in the terminal, based on donut.c by Andy Sloane
+//! A spinning torus in the terminal, based on donut.c by Andy Sloane. Click
+//! "Stop" when you get dizzy.
 
 use std::thread::sleep;
 use std::time::Duration;

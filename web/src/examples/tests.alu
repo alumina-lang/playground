@@ -1,4 +1,4 @@
-//! Click "Run tests" to run all tests, or use the arrow in the gutter to run
+//! Click "Test" to run all tests, or use the arrow in the gutter to run
 //! one.
 
 /// Parses a Roman numeral. Returns `none` if it contains invalid characters.
@@ -53,6 +53,7 @@ mod tests {
     #[test]
     fn test_empty() {
         // This test fails, because the function returns 0 for an empty string.
+        // The Romans had no zero, so who is right?
         assert!(from_roman("").is_none());
     }
 
