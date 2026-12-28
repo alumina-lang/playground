@@ -17,6 +17,6 @@ git fetch -q --depth 1 origin "$ALUMINA_COMMIT"
 git checkout -q -b playground FETCH_HEAD
 for patch in "$root"/patches/*.patch; do
     [ -e "$patch" ] || continue
-    git -c user.name=playground -c user.email=playground@localhost am -q --keep-non-patch "$patch"
+    git -c user.name=playground -c user.email=playground@localhost am -q --keep-non-patch --whitespace=nowarn "$patch"
 done
 echo "Alumina $(git log -1 --format=%h) in $dir"
