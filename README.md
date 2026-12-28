@@ -26,7 +26,7 @@ and open <http://localhost:8080>. The first build compiles the compiler, a few m
 |---|---|
 | **The page** (`web/`) | `docker build --target page-assets -o web/src/generated .` once, then `cd web && npm ci && npm run dev` with the rest running in Compose. `npm test` tests the analyzer the way the page uses it. |
 | **The servers** (`src/`, `libraries/`) | `docker compose up --build` takes seconds after the first time. `scripts/dev.sh make BUILD=/build test` runs the unit tests in the toolchain container. |
-| **The compiler** (`alumina/`) | `scripts/alumina.sh` gets the pinned commit (`scripts/versions.env`) with the patches as commits on top. Commit there, then `scripts/export-patches.sh` writes them back to `patches/`. |
+| **The compiler** (`alumina/`) | `scripts/alumina.sh` gets the pinned commit (`scripts/versions.env`) with the patches, if there are any, as commits on top. Commit there, then `scripts/export-patches.sh` writes them back to `patches/`. |
 | **A newer Alumina** | `scripts/bump-alumina.sh` goes to the newest commit of `master` (or the one it is given) and drops the patches that have been merged. Then `scripts/dev.sh make BUILD=/build all test`. |
 | **Everything together** | `uv run tests/e2e.py`, against a playground that is running: [tests/](tests/README.md). |
 

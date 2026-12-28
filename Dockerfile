@@ -44,7 +44,7 @@ ENV LLVM_CONFIG=/usr/bin/llvm-config-22 TREE_SITTER_JS_RUNTIME=native WASI_SDK=/
 WORKDIR /src
 
 # ---------------------------------------------------------------------------------------------
-# alumina: aluminac with our patches, installed into /opt/alumina
+# alumina: aluminac (with patches/, if there are any), installed into /opt/alumina
 # ---------------------------------------------------------------------------------------------
 FROM toolchain AS alumina
 

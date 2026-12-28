@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build aluminac from the patched sources with a released one (no Rust, no alumina-boot):
+# Build aluminac from its sources with a released one (no Rust, no alumina-boot):
 # build-aluminac.sh <alumina sources> <build directory>
 set -eu
 src=$1
