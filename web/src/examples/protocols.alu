@@ -1,5 +1,5 @@
-//! A protocol is a list of functions that a type has to have. It can bring
-//! some of its own, which a type gets with `mixin`.
+//! A protocol defines a set of functions that a type must implement. It can
+//! also provide default implementations, which a type includes with `mixin`.
 
 use std::collections::Vector;
 
@@ -31,7 +31,7 @@ impl Triangle {
 
     fn name(self: &Triangle) -> &[u8] { "a triangle" }
 
-    // It can have its own version of what the protocol brings.
+    // Overrides the default implementation from the protocol.
     fn describe(self: &Triangle) {
         println!("a triangle with sides {}, {} and {}", self.a, self.b, self.c);
     }
@@ -39,14 +39,14 @@ impl Triangle {
     mixin Shape<Triangle>;
 }
 
-/// Static dispatch: the compiler makes a copy for each pair of types, and can
-/// inline them.
+/// Static dispatch: the function is compiled separately for each combination of
+/// types, which allows calls to be inlined.
 fn larger_area<A: Shape<A>, B: Shape<B>>(a: &A, b: &B) -> f64 {
     if a.area() > b.area() { a.area() } else { b.area() }
 }
 
-/// Dynamic dispatch: a `dyn` pointer knows its functions at run time, so
-/// different types can be in the same vector.
+/// Dynamic dispatch: a `dyn` pointer includes a vtable, so a collection can
+/// contain values of different types.
 fn describe_all(shapes: &[&dyn Shape<Self>]) {
     for shape in shapes {
         shape.describe();
@@ -65,6 +65,6 @@ fn main() {
     shapes.push(&triangle);
     describe_all(shapes[..]);
 
+    // Uncomment this line to see the compiler error:
     // larger_area(&circle, &42);
-    // ^ Uncomment it to see what the compiler thinks of that.
 }

@@ -1,6 +1,8 @@
-"""Pack the standard library into a file for the page: pack-sysroot.py <sysroot> <output>
+"""Pack the standard library into a single file for the analyzer.
 
-It has the path and the contents of each file, all of which end with a zero byte.
+    pack-sysroot.py <sysroot> <output>
+
+The output contains the path and the contents of each file, each terminated by a zero byte.
 """
 
 import pathlib

@@ -1,4 +1,7 @@
-"""Where the expected signature in libraries/s3 comes from: uv run --with botocore tests/sigv4.py"""
+"""Generate the expected signature for the unit test in libraries/s3.
+
+    uv run --with botocore tests/sigv4.py
+"""
 import datetime
 from unittest import mock
 import botocore.auth, botocore.awsrequest, botocore.credentials

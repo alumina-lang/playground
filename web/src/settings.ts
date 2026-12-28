@@ -3,13 +3,13 @@ import type { Profile } from "./run/job";
 export interface Settings {
   theme: "system" | "light" | "dark";
   profile: Profile;
-  /** Whether to show the types of variables */
+  /** Whether to show inlay type hints */
   typeHints: boolean;
-  /** Whether listings have the library's functions too */
+  /** Whether to include standard library functions in listings */
   library: boolean;
-  /** How much of the width the program has, from 0 to 1 */
+  /** Width of the editor as a fraction of the page, from 0 to 1 */
   split: number;
-  /** The arguments that programs are run with */
+  /** Command-line arguments for the program */
   args: string;
 }
 
@@ -29,7 +29,7 @@ export const settings = load();
 
 export function change(changes: Partial<Settings>): void {
   Object.assign(settings, changes);
-  // (It may be full or not allowed. Then it is only for now.)
+  // Local storage may be full or disabled. In that case, settings only apply to this session.
   try {
     localStorage.setItem("settings", JSON.stringify(settings));
   } catch {}

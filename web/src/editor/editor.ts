@@ -22,7 +22,7 @@ const common: Extension = [
 
 export const typeHints = new Compartment();
 
-/** The editor of the program */
+/** Create the main editor. */
 export function createEditor(parent: HTMLElement, text: string, extensions: Extension): EditorView {
   return new EditorView({
     parent,
@@ -48,7 +48,7 @@ export function createEditor(parent: HTMLElement, text: string, extensions: Exte
         highlightActiveLineGutter(),
         highlightSelectionMatches({ minSelectionLength: 2 }),
         EditorView.contentAttributes.of({ "aria-label": "Code editor", autocapitalize: "off", autocorrect: "off", spellcheck: "false" }),
-        // (What is in the extensions has precedence.)
+        // Use low precedence, so that extensions can override these key bindings.
         Prec.low(keymap.of([
           ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap,
           ...completionKeymap, ...lintKeymap, indentWithTab,
@@ -58,7 +58,7 @@ export function createEditor(parent: HTMLElement, text: string, extensions: Exte
   });
 }
 
-/** For what is only to be looked at */
+/** Create a read-only editor, for listings and library files. */
 export function createViewer(parent: HTMLElement, language: Extension, extensions: Extension = []): EditorView {
   return new EditorView({
     parent,
@@ -68,9 +68,10 @@ export function createViewer(parent: HTMLElement, language: Extension, extension
         language,
         folding,
         EditorState.readOnly.of(true),
-        // (Assembly has tabs in it.)
+        // Assembly is indented with tabs.
         Prec.high(EditorState.tabSize.of(8)),
-        // (So that there is a cursor for the keyboard, but no keyboard on the screen)
+        // Keep the content focusable for keyboard navigation, but do not open the on-screen
+        // keyboard.
         EditorView.contentAttributes.of({ inputmode: "none" }),
         highlightActiveLine(),
         highlightSelectionMatches(),

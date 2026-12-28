@@ -1,8 +1,7 @@
-//! WebSocket (RFC 6455), the server's side
+//! Server side of the WebSocket protocol (RFC 6455)
 //!
-//! [accept] responds to a request that wants to be upgraded. After that, a [WebSocket] is messages
-//! in both directions. It does not block unless asked to, so it can be used with `poll` together with
-//! something else:
+//! [accept] performs the upgrade handshake and returns a [WebSocket]. Sending and receiving do not
+//! block unless a timeout is given, so a socket can be polled together with other file descriptors:
 //!
 //! ```rust,ignore
 //! let socket = websocket::accept(&request, connection)?;
@@ -35,7 +34,7 @@ const _CLOSE: u8 = 8;
 const _PING: u8 = 9;
 const _PONG: u8 = 10;
 
-/// Codes that say why a connection was closed
+/// Status codes for closing a connection
 const CLOSE_NORMAL: u16 = 1000;
 const CLOSE_PROTOCOL_ERROR: u16 = 1002;
 const CLOSE_POLICY: u16 = 1008;
@@ -43,16 +42,16 @@ const CLOSE_TOO_LARGE: u16 = 1009;
 
 struct Message {
     kind: Kind,
-    /// Valid until the next message is asked for
+    /// Only valid until the next call to [WebSocket::next]
     payload: &[u8],
 }
 
-/// Respond to a request to use WebSocket on this connection.
+/// Upgrade an HTTP connection to the WebSocket protocol.
 ///
-/// If it is not a valid one, that is the response, and there is no [WebSocket].
+/// If the handshake is invalid, this sends an error response and returns `none`.
 ///
-/// Browsers let any website connect to any other one, so whoever accepts a connection has to look at
-/// the `Origin` header first if it matters.
+/// Browsers do not apply the same-origin policy to WebSocket connections. If only certain sites
+/// should be able to connect, check the `Origin` header before calling this.
 fn accept(request: &Request, connection: &mut Connection, max_message: usize) -> Option<WebSocket> {
     let key = request.header("sec-websocket-key").unwrap_or("");
     if request.method != "GET"
@@ -83,7 +82,7 @@ fn accept(request: &Request, connection: &mut Connection, max_message: usize) ->
     Option::some(socket)
 }
 
-/// The proof that the server knows what it is being asked
+/// Compute the `Sec-WebSocket-Accept` value for a client's `Sec-WebSocket-Key`.
 fn accept_key(key: &[u8]) -> StringBuf {
     let hash = Sha1::new();
     hash.update(key);
@@ -91,18 +90,18 @@ fn accept_key(key: &[u8]) -> StringBuf {
     base64::encode(&hash.finish())
 }
 
-/// A connection that messages can be sent and received on
+/// A WebSocket connection
 struct WebSocket {
     fd: libc::c_int,
-    /// Nothing can be sent or received any more.
+    /// Whether the connection is closed, after which no more messages can be sent or received
     closed: bool,
     max_message: usize,
     _in: StringBuf,
-    /// Bytes at the start of `_in` that are done with
+    /// Number of bytes at the start of `_in` that have already been processed
     _used: usize,
     _out: StringBuf,
     _sent: usize,
-    /// A message that comes in several parts, and its kind
+    /// Payload received so far for a fragmented message, and the kind of that message
     _parts: StringBuf,
     _parts_kind: Option<Kind>,
 }
@@ -122,12 +121,13 @@ impl WebSocket {
         }
     }
 
-    /// Bytes that wait to be sent
+    /// Number of bytes that are buffered for sending
     fn pending(self: &WebSocket) -> usize {
         self._out.len() - self._sent
     }
 
-    /// Receive what there is, after waiting for up to so many seconds. [next] then has the messages.
+    /// Read available data into the buffer, waiting up to `seconds` for it to arrive. Call [next]
+    /// afterwards to get the messages.
     fn receive(self: &mut WebSocket, seconds: f64) {
         if seconds > 0.0 && !http::wait(self.fd, libc::POLLIN, seconds) {
             return;
@@ -146,7 +146,7 @@ impl WebSocket {
         }
     }
 
-    /// The next message, if all of it was received.
+    /// Get the next message, or `none` if no complete message has been received.
     fn next(self: &mut WebSocket) -> Option<Message> {
         if self._parts_kind.is_none() {
             self._parts.clear();
@@ -165,7 +165,8 @@ impl WebSocket {
                 continue;
             }
 
-            // Either the first part of a message, or another one
+            // A continuation frame is only valid within a fragmented message, and any other data
+            // frame is only valid outside of one.
             if (opcode == _CONTINUATION) != self._parts_kind.is_some() || opcode > 2 {
                 self.close(CLOSE_PROTOCOL_ERROR);
                 return Option::none();
@@ -190,7 +191,7 @@ impl WebSocket {
         }
     }
 
-    /// The first byte and the payload of the next frame
+    /// Get the first header byte and the unmasked payload of the next complete frame.
     fn _next_frame(self: &mut WebSocket) -> Option<(u8, &[u8])> {
         let bytes = self._in[self._used..];
         if bytes.len() < 2 {
@@ -199,7 +200,8 @@ impl WebSocket {
         let first = bytes[0];
         let len = (bytes[1] & 0x7f) as usize;
         let is_control = first & 0x08 != 0;
-        // Clients have to mask what they send. No extensions were agreed on.
+        // Clients must mask their frames, the reserved bits must be zero because no extensions were
+        // negotiated, and control frames must be short and unfragmented.
         if bytes[1] & 0x80 == 0 || first & 0x70 != 0 || (is_control && (len > 125 || first & 0x80 == 0)) {
             self.close(CLOSE_PROTOCOL_ERROR);
             return Option::none();
@@ -239,7 +241,7 @@ impl WebSocket {
         Option::some((first, payload as &[u8]))
     }
 
-    /// Drop what was used. This is only done when nothing refers to it.
+    /// Discard processed bytes from the buffer. This invalidates all slices returned by [next].
     fn _compact(self: &mut WebSocket) {
         if self._used > 0 {
             let rest = StringBuf::from_slice(self._in[self._used..]);
@@ -261,17 +263,18 @@ impl WebSocket {
         }
     }
 
-    /// Send a message. What cannot be sent at once is sent by [flush].
+    /// Queue a message and send as much of it as possible without blocking. Call [flush] to send
+    /// the rest once the socket is writable.
     fn send(self: &mut WebSocket, kind: Kind, payload: &[u8]) {
         self._send_frame(kind as u8, payload);
     }
 
-    /// Ask for a sign of life. This also keeps proxies from closing the connection.
+    /// Send a ping frame. Regular pings prevent proxies from closing an idle connection.
     fn ping(self: &mut WebSocket) {
         self._send_frame(_PING, "");
     }
 
-    /// Say goodbye, and why. Nothing can be sent after this.
+    /// Send a close frame with a status code and mark the connection as closed.
     fn close(self: &mut WebSocket, code: u16) {
         self._send_frame(_CLOSE, &[(code >> 8) as u8, code as u8]);
         self.closed = true;
@@ -297,7 +300,7 @@ impl WebSocket {
         self.flush();
     }
 
-    /// Send as much as is possible now.
+    /// Send as much buffered data as possible without blocking.
     fn flush(self: &mut WebSocket) {
         while self.pending() > 0 {
             let rest = self._out[self._sent..];
@@ -319,7 +322,8 @@ impl WebSocket {
         }
     }
 
-    /// Send what is left, and free the buffers. The connection itself is somebody else's.
+    /// Send the remaining buffered data and free the buffers. The underlying [Connection] is not
+    /// closed.
     ///
     /// @ std::mem::Freeable::free
     fn free(self: &mut WebSocket) {
@@ -342,7 +346,7 @@ mod tests {
         (WebSocket::new(fds[0], max_message), fds[1])
     }
 
-    /// What a client would send
+    /// Send a masked frame, as a client would.
     fn send(fd: libc::c_int, first: u8, payload: &[u8]) {
         let mask = "\x01\x02\x03\x04" as &[u8];
         let frame = StringBuf::from_slice(&[first, 0x80 | payload.len() as u8]);
@@ -366,7 +370,7 @@ mod tests {
 
     #[test]
     fn test_accept_key() {
-        // (The example in the RFC)
+        // Example from RFC 6455, section 1.3
         assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ==").as_slice(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
     }
 
@@ -426,7 +430,7 @@ mod tests {
         assert_eq!(close_code(0x01, "fine"), 0);
 
         let (socket, fd) = pair(100);
-        libc::write(fd, "\x81\x01x".as_ptr() as &void, 3); // not masked
+        libc::write(fd, "\x81\x01x".as_ptr() as &void, 3); // unmasked frame
         socket.receive(1.0);
         assert!(socket.next().is_none());
         assert!(socket.closed);

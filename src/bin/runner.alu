@@ -1,6 +1,8 @@
-//! The server that compiles and runs programs, and that only the other one talks to (see [runner])
+//! Entry point of the `runner` binary, which compiles and runs programs on behalf of `web` (see
+//! [runner])
 //!
-//! It is a program of its own so that there is nothing in it that it does not need.
+//! It is separate from `web` to minimize the code and data in the container that runs untrusted
+//! programs.
 
 fn main() {
     runner::serve();

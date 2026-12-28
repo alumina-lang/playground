@@ -7,11 +7,14 @@ export interface Listener {
   onArtifact(artifact: Artifact): void;
   onOutput(data: Uint8Array<ArrayBuffer>): void;
   onExited(outcome: Outcome): void;
-  /** Always last. `error` is for what went wrong here, and not with the program. */
+  /**
+   * Called once, after all other events. `error` is set if the run failed for a reason other than
+   * the program itself, such as a lost connection.
+   */
   onEnd(result: Result, error?: string): void;
 }
 
-/** A job that is being done */
+/** Runs a single job over a WebSocket */
 export class Connection {
   private readonly socket: WebSocket;
   private readonly chunks: Uint8Array[] = [];
@@ -96,7 +99,7 @@ export class Connection {
     else this.send(JSON.stringify({ type: "kill" }));
   }
 
-  /** Nobody is interested any more. */
+  /** Close the connection without reporting any further events. */
   abandon(): void {
     this.hasEnded = true;
     this.socket.close();

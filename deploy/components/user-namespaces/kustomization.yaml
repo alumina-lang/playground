@@ -1,5 +1,5 @@
-# Gives the pods user namespaces of their own: even root in one is nobody on the node. This takes
-# Kubernetes 1.33 or later, containerd 2 or CRI-O, and Linux 6.3 or later.
+# Runs pods in their own user namespaces, so that root in a container is an unprivileged user on the
+# node. Requires Kubernetes 1.33+, containerd 2+ or CRI-O, and Linux 6.3+.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 patches:

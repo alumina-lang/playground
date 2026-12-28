@@ -1,4 +1,4 @@
-# Shared programs in S3, as in production, with a server for it that keeps everything in memory:
+# Overlay that stores shares in S3, as in production, using an in-memory S3 server:
 #
 #   docker compose -f compose.yaml -f compose.s3.yaml up --build
 

@@ -5,14 +5,14 @@ export interface MenuItem {
   detail?: string;
   shortcut?: string;
   isChecked?: boolean;
-  /** An item without an action is a heading. */
+  /** Items without an action or a link are displayed as headings. */
   action?: () => void;
   href?: string;
 }
 
 let closeCurrent: (() => void) | undefined;
 
-/** Show a menu below a button, or close it if it is open. */
+/** Show a menu below a button, or close it if it is already open. */
 export function showMenu(button: HTMLElement, items: (MenuItem | "separator" | HTMLElement)[]): void {
   const wasOpen = button.getAttribute("aria-expanded") === "true";
   closeCurrent?.();

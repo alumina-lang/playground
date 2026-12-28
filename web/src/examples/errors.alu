@@ -1,4 +1,4 @@
-//! There are no exceptions. A function that can fail says so in its type.
+//! Alumina has no exceptions. Functions that can fail return a `Result`.
 
 use std::fmt::{Formatter, write};
 use std::string::{split_once, trim};
@@ -26,7 +26,8 @@ struct Setting {
 }
 
 fn parse(line: &[u8]) -> Result<Setting, Problem> {
-    // `?` returns early if there is an error, and has the value otherwise.
+    // `?` returns early in case of an error and evaluates to the value
+    // otherwise.
     let (name, value) = line.split_once("=").ok_or(Problem::NoEquals)?;
     let value = i32::parse(value.trim()).ok_or(Problem::BadNumber)?;
 
@@ -48,8 +49,8 @@ fn main() {
         }
     }
 
-    // An `Option` is for what may not be there. `unwrap` insists that it is:
-    // change the text, and see how the program panics.
+    // An `Option` represents a value that may be missing, and `unwrap` panics
+    // if it is. Change the string to an invalid setting to see a panic.
     let port = parse("port = 443").get().map(|s: Setting| -> i32 { s.value });
     println!("the port is {}", port.unwrap());
 }

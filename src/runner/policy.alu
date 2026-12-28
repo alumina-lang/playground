@@ -1,31 +1,30 @@
-//! What programs in the sandbox can do
+//! Sandbox policy for the compiler and for user programs
 //!
-//! The same policy is for the compiler (which reads source code that anybody could have written) and
-//! for the program that comes out of it. The program can use the network, which consists of itself
-//! only: see [runner::loopback].
+//! Both use the same policy, because the compiler processes untrusted source code. The only
+//! difference is that user programs can use loopback sockets: see [runner::loopback].
 //!
-//! No layer relies on another one:
+//! The layers are independent of each other, so most restrictions still apply if one of them fails:
 //!
-//! |                          | seccomp | Landlock  | container              |
-//! |--------------------------|---------|-----------|------------------------|
-//! | other files              |         | yes       | read-only, not root    |
-//! | network                  | yes     | since 6.7 | (network policy)       |
-//! | signals to the runner    | yes     | since 6.12| it is PID 1            |
-//! | the runner's memory      | yes     | yes       | it is not dumpable     |
-//! | namespaces, capabilities | yes     |           | none, no new ones      |
-//! | what is left afterwards  | yes     | yes       | all are killed         |
+//! | Boundary                  | seccomp | Landlock    | Container                  |
+//! |---------------------------|---------|-------------|----------------------------|
+//! | Filesystem access         |         | yes         | read-only, non-root user   |
+//! | Network access            | yes     | Linux 6.7+  | `NetworkPolicy`            |
+//! | Signaling the runner      | yes     | Linux 6.12+ | runner is PID 1            |
+//! | Inspecting runner memory  | yes     | yes         | runner is not dumpable     |
+//! | Namespaces, capabilities  | yes     |             | dropped, none can be added |
+//! | Cleanup between runs      | yes     | yes         | all processes are killed   |
 
 use std::io::Result;
 use sandbox::landlock;
 use sandbox::seccomp;
 use sandbox::seccomp::{Filter, Action, int_is, int_has, long_is, long_has};
 
-/// The directory that a program is started in. It has nothing but the source code and the program.
+/// Working directory of the program. Initially contains only the source code and the executable.
 const WORK_DIR: &[u8] = "/work";
-/// A directory for temporary files that every program expects.
+/// Directory for temporary files
 const TEMP_DIR: &[u8] = "/tmp";
 
-/// Deny access to all files but those that a program may need.
+/// Restrict filesystem access to the files that the compiler and typical programs need.
 fn restrict_files(version: i32, sysroot: &[u8]) -> Result<()> {
     use landlock::{READ, READ_FILE, WRITE_FILE, EXECUTE, READ_WRITE, IOCTL_DEV};
 
@@ -47,7 +46,7 @@ fn restrict_files(version: i32, sysroot: &[u8]) -> Result<()> {
         "/etc/hosts", "/etc/issue", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
         "/etc/localtime", "/etc/lsb-release", "/etc/nsswitch.conf", "/etc/os-release", "/etc/passwd",
         "/etc/protocols", "/etc/services", "/etc/shells", "/etc/timezone",
-        // Not all of /proc: other files there tell about the machine, or how the pod is set up.
+        // The remaining files in `/proc` reveal details about the node and the pod's configuration.
         "/proc/cpuinfo", "/proc/filesystems", "/proc/loadavg", "/proc/meminfo", "/proc/stat",
         "/proc/uptime", "/proc/version", "/proc/sys/kernel/hostname", "/proc/sys/kernel/osrelease",
         "/proc/sys/kernel/ostype", "/proc/sys/kernel/pid_max", "/proc/sys/kernel/random",
@@ -62,7 +61,7 @@ fn restrict_files(version: i32, sysroot: &[u8]) -> Result<()> {
     rules.restrict_self()
 }
 
-// (The bindings do not have these for both architectures.)
+// System call numbers that are missing from the libc bindings for at least one architecture
 const _SYS_FCHMODAT2: libc::c_long = 452;
 #[cfg(target_arch = "aarch64")]
 {
@@ -75,8 +74,8 @@ const _SYS_FCHMODAT2: libc::c_long = 452;
     const _SYS_FADVISE64: libc::c_long = 221;
 }
 
-/// System calls that are always fine: they are about the process itself, or files that Landlock has
-/// a say about.
+/// System calls that are allowed regardless of their arguments. They only affect the process itself
+/// or files, access to which is controlled by Landlock.
 static _ALLOWED: &[libc::c_long] = &[
     // Files
     libc::SYS_read, libc::SYS_write, libc::SYS_readv, libc::SYS_writev, libc::SYS_pread64,
@@ -111,18 +110,18 @@ static _ALLOWED: &[libc::c_long] = &[
     libc::SYS_rt_sigaction, libc::SYS_rt_sigprocmask, libc::SYS_rt_sigreturn,
     libc::SYS_rt_sigpending, libc::SYS_rt_sigsuspend, libc::SYS_rt_sigtimedwait,
     libc::SYS_sigaltstack, libc::SYS_restart_syscall,
-    // Time
+    // Clocks and timers
     libc::SYS_nanosleep, libc::SYS_clock_nanosleep, libc::SYS_clock_gettime, libc::SYS_clock_getres,
     libc::SYS_gettimeofday, libc::SYS_getitimer, libc::SYS_setitimer, libc::SYS_timer_create,
     libc::SYS_timer_settime, libc::SYS_timer_gettime, libc::SYS_timer_getoverrun,
     libc::SYS_timer_delete, libc::SYS_timerfd_create, libc::SYS_timerfd_settime,
     libc::SYS_timerfd_gettime,
-    // Waiting for things
+    // Polling and event notification
     libc::SYS_ppoll, libc::SYS_pselect6, libc::SYS_epoll_create1, libc::SYS_epoll_ctl,
     libc::SYS_epoll_pwait, libc::SYS_epoll_pwait2, libc::SYS_eventfd2, libc::SYS_signalfd4,
     libc::SYS_inotify_init1, libc::SYS_inotify_add_watch, libc::SYS_inotify_rm_watch,
     libc::SYS_getrandom,
-    // Sockets that there are already
+    // Operations on existing sockets
     libc::SYS_accept, libc::SYS_accept4, libc::SYS_getsockname, libc::SYS_getpeername,
     libc::SYS_getsockopt, libc::SYS_shutdown, libc::SYS_recvfrom, libc::SYS_recvmsg,
     libc::SYS_recvmmsg
@@ -139,7 +138,7 @@ static _ALLOWED_LEGACY: &[libc::c_long] = &[
     libc::SYS_eventfd, libc::SYS_signalfd, libc::SYS_inotify_init, libc::SYS_arch_prctl
 ];
 
-/// System calls that the runner carries out for the program, or counts
+/// System calls that are intercepted by the runner if networking is enabled
 static _SOCKET_CALLS: &[libc::c_long] = &[
     libc::SYS_socket, libc::SYS_connect, libc::SYS_bind, libc::SYS_listen
 ];
@@ -151,15 +150,15 @@ const _CLONE_NAMESPACES: u64 = (
 
 const _MSG_FASTOPEN: u32 = 0x20000000;
 
-/// The filter that is about system calls that the [runner::supervisor] has to see.
+/// Create the filter for system calls that the [runner::supervisor] handles.
 ///
-/// A second filter ([restrict_calls]) allows these. If both have something to say, the stricter one
-/// has its way.
+/// It is installed in addition to [restrict_calls], which allows these calls. If the filters
+/// disagree, the more restrictive action applies.
 fn notify_filter() -> Filter {
     let filter = Filter::new(Action::allow());
 
     filter.rule(_SOCKET_CALLS, Action::notify());
-    // `send`, and `sendto` without an address, are the same as `write`
+    // `sendto` without an address is equivalent to `send` and only works on connected sockets.
     filter.rule_if(libc::SYS_sendto, &[long_is(4, 0)], Action::allow());
     filter.rule(&[libc::SYS_sendto], Action::notify());
 
@@ -170,11 +169,13 @@ fn notify_filter() -> Filter {
     filter
 }
 
-/// Deny all system calls but the harmless ones that programs use.
+/// Deny all system calls except a list of those that programs commonly use and that are considered
+/// safe.
 ///
-/// `network` is whether [notify_filter] is there, without which the program must not have sockets.
+/// `network` enables socket system calls. It must only be set if [notify_filter] is installed as
+/// well.
 fn restrict_calls(network: bool) -> Result<()> {
-    // Most programs treat EPERM as a reason to do without.
+    // Many programs handle `EPERM` by falling back to something else.
     let filter = Filter::new(Action::errno(libc::EPERM));
     defer filter.free();
 
@@ -182,13 +183,15 @@ fn restrict_calls(network: bool) -> Result<()> {
     #[cfg(target_arch = "x86_64")]
     filter.allow(_ALLOWED_LEGACY);
 
-    // No namespaces. libc falls back to `clone`, whose flags a filter can see, from `clone3`.
+    // Do not allow creating namespaces. The flags of `clone3` are in memory, where a filter cannot
+    // inspect them. If it fails with `ENOSYS`, libc falls back to `clone`.
     filter.rule_if(libc::SYS_clone, &[long_has(0, _CLONE_NAMESPACES, 0)], Action::allow());
     filter.rule(&[libc::SYS_clone3], Action::errno(libc::ENOSYS));
     #[cfg(target_arch = "x86_64")]
     filter.allow(&[libc::SYS_fork, libc::SYS_vfork]);
 
-    // These only need the same user to affect a process, and the runner is one of those.
+    // These calls can target any process of the same user, including the runner. Restrict them to
+    // the calling process.
     for call in [
         libc::SYS_prlimit64, libc::SYS_sched_setaffinity, libc::SYS_sched_setscheduler,
         libc::SYS_sched_setparam
@@ -208,17 +211,17 @@ fn restrict_calls(network: bool) -> Result<()> {
         filter.allow(&[call]);
     }
 
-    // Futexes without the parts for priority inheritance, where there have been several holes
+    // Exclude priority-inheriting futexes, which have a history of kernel vulnerabilities.
     for op in [
         libc::FUTEX_WAIT, libc::FUTEX_WAKE, libc::FUTEX_REQUEUE, libc::FUTEX_CMP_REQUEUE,
         libc::FUTEX_WAKE_OP, libc::FUTEX_WAIT_BITSET, libc::FUTEX_WAKE_BITSET
     ] {
-        // (With or without FUTEX_PRIVATE_FLAG and FUTEX_CLOCK_REALTIME)
+        // Ignore `FUTEX_PRIVATE_FLAG` and `FUTEX_CLOCK_REALTIME`.
         filter.rule_if(libc::SYS_futex, &[int_has(1, ~0x180u32, op as u32)], Action::allow());
     }
     filter.rule(&[libc::SYS_futex], Action::errno(libc::ENOSYS));
 
-    // Terminals (0x54xx), without the ways to type for somebody else
+    // Allow terminal ioctls (0x54xx), except for those that inject input or redirect the console.
     for request in [libc::TIOCSTI, libc::TIOCLINUX, libc::TIOCCONS] {
         filter.rule_if(libc::SYS_ioctl, &[int_is(1, request as i64)], Action::errno(libc::EPERM));
     }
@@ -235,7 +238,7 @@ fn restrict_calls(network: bool) -> Result<()> {
     }
     filter.rule(&[libc::SYS_prctl], Action::errno(libc::EINVAL));
 
-    // (Asking for it)
+    // Only allow querying the current personality.
     filter.rule_if(libc::SYS_personality, &[int_is(0, 0xffffffff)], Action::allow());
 
     filter.rule_if(libc::SYS_socketpair, &[int_is(0, libc::AF_UNIX as i64)], Action::allow());
@@ -245,7 +248,7 @@ fn restrict_calls(network: bool) -> Result<()> {
         filter.rule(_SOCKET_CALLS, Action::errno(libc::EACCES));
     }
 
-    // Programs try these and then do something else.
+    // Return the error codes that make programs fall back to other system calls.
     filter.rule(
         &[libc::SYS_splice, libc::SYS_tee, libc::SYS_vmsplice],
         Action::errno(libc::EINVAL)
@@ -259,15 +262,16 @@ fn restrict_calls(network: bool) -> Result<()> {
 }
 
 fn _allow_network(filter: &mut Filter) {
-    // Those that are not of these families do not get as far as the runner.
+    // Reject other address families here, without involving the runner.
     for family in [libc::AF_UNIX, libc::AF_INET, libc::AF_INET6] {
         filter.rule_if(libc::SYS_socket, &[int_is(0, family as i64)], Action::allow());
     }
     filter.rule(&[libc::SYS_socket], Action::errno(libc::EAFNOSUPPORT));
     filter.allow(&[libc::SYS_connect, libc::SYS_bind, libc::SYS_listen]);
 
-    // `sendmsg` has the address where a filter cannot see it. `sendto` with an address is
-    // something that the runner does, but it cannot connect a TCP socket this way.
+    // `sendmsg` is not allowed, because its address is in memory, where a filter cannot inspect it.
+    // `sendto` with an address is executed by the runner. `MSG_FASTOPEN` would let it open a TCP
+    // connection.
     filter.rule_if(
         libc::SYS_sendto,
         &[int_has(3, _MSG_FASTOPEN, _MSG_FASTOPEN)],
@@ -275,7 +279,7 @@ fn _allow_network(filter: &mut Filter) {
     );
     filter.allow(&[libc::SYS_sendto]);
 
-    // Socket options, without those that change where packets go, or what looks at them
+    // Allow common socket options, except for those that affect routing or attach packet filters.
     let options = [
         (libc::SOL_SOCKET, &[
             libc::SO_REUSEADDR, libc::SO_REUSEPORT, libc::SO_KEEPALIVE, libc::SO_BROADCAST,

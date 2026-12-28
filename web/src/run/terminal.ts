@@ -3,7 +3,7 @@ import { Terminal as XTerm, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { isDark, onThemeChange } from "../settings";
 
-// (The colors of the syntax highlighting, where there is something similar)
+// Colors match the syntax highlighting where possible.
 const LIGHT: ITheme = {
   background: "#ffffff", foreground: "#333333", cursor: "#333333", cursorAccent: "#ffffff",
   selectionBackground: "#b9d3ee",
@@ -44,7 +44,7 @@ export class Terminal {
     this.terminal.onData(onInput);
     this.terminal.onResize(({ rows, cols }) => onResize(rows, cols));
     this.terminal.registerLinkProvider({
-      // Places in the program, as in the message of a panic
+      // Link source locations, such as in panic messages, to the editor.
       provideLinks: (y, callback) => {
         const text = this.terminal.buffer.active.getLine(y - 1)?.translateToString() ?? "";
         callback([...text.matchAll(/\bmain\.alu:(\d+):(\d+)/g)].map((match) => ({
@@ -62,7 +62,7 @@ export class Terminal {
     if (this.parent.offsetWidth > 0 && this.terminal.element) this.fitting.fit();
   }
 
-  /** Get ready for something new. */
+  /** Reset the terminal for a new run. */
   start(): void {
     if (!this.terminal.element) this.terminal.open(this.parent);
     this.terminal.reset();

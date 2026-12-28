@@ -1,4 +1,4 @@
-//! SHA-256, and message authentication codes with it
+//! SHA-256 and HMAC-SHA-256
 
 use digest::BlockHash;
 
@@ -13,7 +13,7 @@ const _K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
 ];
 
-/// A SHA-256 hash that is being calculated
+/// Incremental SHA-256 hash state
 struct Sha256 {
     _state: [u32; 8],
     _buffer: [u8; 64],
@@ -30,7 +30,7 @@ impl Sha256 {
         hash
     }
 
-    /// The hash of a slice
+    /// Hash a slice in one call.
     fn hash(bytes: &[u8]) -> [u8; 32] {
         let hash = Sha256::new();
         hash.update(bytes);
@@ -65,7 +65,7 @@ impl Sha256 {
         }
     }
 
-    /// The hash. Nothing can be added after this.
+    /// Return the digest. The state must not be used afterwards.
     fn finish(self: &mut Sha256) -> [u8; 32] {
         self._pad();
         let result: [u8; 32] = std::mem::zeroed();
@@ -78,7 +78,7 @@ impl Sha256 {
     mixin BlockHash<Sha256>;
 }
 
-/// HMAC-SHA-256: a hash that only those who know the key can calculate
+/// Compute the HMAC-SHA-256 authentication code of a message.
 fn hmac(key: &[u8], message: &[u8]) -> [u8; 32] {
     let block: [u8; 64] = std::mem::zeroed();
     if key.len() > 64 {

@@ -1,17 +1,17 @@
-//! How the web server and a runner talk to each other
+//! Wire protocol between `web` and `runner`
 //!
-//! Each run is a TCP connection to a runner, with messages in both directions: JSON (the same
-//! that the browser sends and gets), or bytes that go to or come from the terminal. Before each
-//! message are its kind and length:
+//! Each run uses its own TCP connection. Both sides send messages that contain either JSON (in the
+//! same format as between the browser and `web`) or raw terminal input and output. Each message
+//! starts with a 5-byte header:
 //!
-//! | 1 byte     | 4 bytes, big endian | ... |
-//! |------------|---------------------|-----|
-//! | `J` or `D` | length              |     |
+//! | 1 byte     | 4 bytes, big endian | ...     |
+//! |------------|---------------------|---------|
+//! | `J` or `D` | payload length      | payload |
 
 use std::io::{Error, Result};
 use std::string::StringBuf;
 
-/// The longest message that either side accepts
+/// Maximum payload size that either side accepts, in bytes
 const MAX_MESSAGE: usize = 8 << 20;
 
 enum Kind {
@@ -21,7 +21,7 @@ enum Kind {
 
 struct Message {
     kind: Kind,
-    /// Valid until something else is received
+    /// Only valid until the next call to [Channel::receive]
     payload: &[u8],
 }
 
@@ -37,10 +37,10 @@ fn append(buf: &mut StringBuf, kind: Kind, payload: &[u8]) {
     buf.extend_from_slice(payload);
 }
 
-/// One side of a connection that does not block
+/// A non-blocking message channel over a TCP connection
 struct Channel {
     fd: libc::c_int,
-    /// The other side is gone.
+    /// Whether the connection was closed or has failed
     closed: bool,
     _out: StringBuf,
     _sent: usize,
@@ -61,7 +61,7 @@ impl Channel {
         }
     }
 
-    /// Bytes that wait to be sent
+    /// Number of bytes that are buffered for sending
     fn pending(self: &Channel) -> usize {
         self._out.len() - self._sent
     }
@@ -73,7 +73,7 @@ impl Channel {
         }
     }
 
-    /// Send messages that [append] was used for.
+    /// Send messages that were already encoded with [append].
     fn send_encoded(self: &mut Channel, messages: &[u8]) {
         if !self.closed {
             self._out.extend_from_slice(messages);
@@ -81,7 +81,7 @@ impl Channel {
         }
     }
 
-    /// Send as much as is possible now.
+    /// Send as much buffered data as possible without blocking.
     fn flush(self: &mut Channel) {
         while self.pending() > 0 && !self.closed {
             let rest = self._out[self._sent..];
@@ -98,7 +98,8 @@ impl Channel {
         }
     }
 
-    /// Receive what there is now, up to a limit. [next] then has the messages.
+    /// Read all available data into the buffer, up to the maximum message size. Call [next]
+    /// afterwards to get the messages.
     fn receive(self: &mut Channel) {
         self._in.as_slice_mut();
         if self._taken > 0 {
@@ -126,7 +127,7 @@ impl Channel {
         }
     }
 
-    /// The next complete message, if there is one.
+    /// Get the next complete message, if there is one. An invalid header closes the channel.
     fn next(self: &mut Channel) -> Option<Message> {
         let bytes = self._in[self._taken..];
         if bytes.len() < _HEADER {
@@ -148,7 +149,8 @@ impl Channel {
         })
     }
 
-    /// Wait until all is sent, or this many milliseconds.
+    /// Block until all buffered data is sent. Gives up if no progress is made for `timeout`
+    /// milliseconds.
     fn drain(self: &mut Channel, timeout: i32) {
         self.flush();
         while self.pending() > 0 && !self.closed {

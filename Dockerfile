@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---------------------------------------------------------------------------------------------
-# toolchain: all that it takes to build the playground (and to develop it, see compose.yaml)
+# toolchain: build dependencies and development tools (also used by scripts/dev.sh)
 # ---------------------------------------------------------------------------------------------
 FROM ubuntu:24.04 AS toolchain
 
@@ -44,7 +44,7 @@ ENV LLVM_CONFIG=/usr/bin/llvm-config-22 TREE_SITTER_JS_RUNTIME=native WASI_SDK=/
 WORKDIR /src
 
 # ---------------------------------------------------------------------------------------------
-# alumina: aluminac (with patches/, if there are any), installed into /opt/alumina
+# alumina: aluminac with any patches from patches/ applied, installed in /opt/alumina
 # ---------------------------------------------------------------------------------------------
 FROM toolchain AS alumina
 
@@ -55,7 +55,7 @@ RUN scripts/alumina.sh /src/alumina && \
     make -C alumina -o /build/alumina/release/aluminac RELEASE=1 BUILD_ROOT=/build/alumina PREFIX=/opt/alumina install
 
 # ---------------------------------------------------------------------------------------------
-# build: our own programs
+# build: the web and runner binaries, and the WebAssembly analyzer
 # ---------------------------------------------------------------------------------------------
 FROM alumina AS build
 
@@ -64,17 +64,19 @@ COPY libraries /src/libraries
 COPY src /src/src
 RUN make BUILD=/build all
 
-# The unit tests, which are not a part of building the images, as some need a kernel with Landlock and
-# seccomp, and an emulated one has neither: docker build --target test .
+# Unit tests: docker build --target test .
+#
+# This is a separate target, because some tests require a kernel with Landlock and seccomp, which is
+# not available when building for another architecture under emulation.
 FROM build AS test
 RUN make BUILD=/build test
 
-# What the page is built with, for `npm run dev` without a toolchain (see README.md)
+# Build artifacts that the page needs, for running `npm run dev` without a toolchain (see README.md)
 FROM scratch AS page-assets
 COPY --from=build /build/web /
 
 # ---------------------------------------------------------------------------------------------
-# page: what browsers get
+# page: the browser UI
 # ---------------------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM node:24-slim AS page
 
@@ -86,11 +88,11 @@ COPY --from=page-assets / src/generated/
 RUN npm test && npm run build
 
 # ---------------------------------------------------------------------------------------------
-# web: the server that browsers talk to
+# web: production image of the web server
 # ---------------------------------------------------------------------------------------------
 FROM ubuntu:24.04 AS web
 
-# (With the lists of packages in a cache, there is nothing to clean up.)
+# The package lists are in a cache mount, so they do not have to be removed from the image.
 RUN --mount=type=cache,target=/var/lib/apt/lists --mount=type=cache,target=/var/cache/apt \
     apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcurl4t64 ca-certificates && \
@@ -105,7 +107,7 @@ EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/playground-web"]
 
 # ---------------------------------------------------------------------------------------------
-# runner: compiles and runs programs. All that is in here can be seen by them.
+# runner: production image of the runner. Untrusted programs can read most files in this image.
 # ---------------------------------------------------------------------------------------------
 FROM ubuntu:24.04 AS runner-base
 
@@ -120,9 +122,10 @@ RUN apt-get update && \
     apt-get purge -y curl gnupg ca-certificates && \
     apt-get autoremove -y && \
     rm -rf /var/lib/apt/lists/* /etc/apt/keyrings /etc/apt/sources.list.d/llvm.list && \
-    # Nothing in here needs to be anybody else. (It could not anyway.)
+    # Remove set-user-ID and set-group-ID bits as a precaution. `no_new_privs` already disables
+    # them.
     find / -xdev -perm /6000 -type f -exec chmod a-s {} + && \
-    # An uncommon user ID: the kernel counts some things per user, across containers.
+    # Use an uncommon user ID, because the kernel applies some limits per user across containers.
     echo 'alumina:x:47631:47631:Alumina:/work:/bin/sh' >> /etc/passwd && \
     echo 'alumina:x:47631:' >> /etc/group && \
     mkdir /work && chown 47631:47631 /work

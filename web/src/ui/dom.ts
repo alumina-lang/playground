@@ -6,7 +6,7 @@ type Properties<T> = { [K in keyof Omit<T, "attributes" | "class">]?: T[K] | nul
   attributes?: Record<string, string>;
 };
 
-/** Make an element, e.g. `element("button", { onclick: run }, "Run")`. */
+/** Create an element, e.g. `element("button", { onclick: run }, "Run")`. */
 export function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   properties: Properties<HTMLElementTagNameMap[K]> | Record<string, never> = {},
@@ -22,7 +22,7 @@ export function element<K extends keyof HTMLElementTagNameMap>(
   return result;
 }
 
-/** Find an element of the page, which has to be there. */
+/** Get an element by its ID. Throws an error if it does not exist. */
 export function find<T extends HTMLElement = HTMLElement>(id: string): T {
   const result = document.getElementById(id);
   if (!result) throw new Error(`there is no #${id}`);

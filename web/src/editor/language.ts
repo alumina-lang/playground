@@ -9,13 +9,13 @@ const TYPES = new Set("bool f32 f64 i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u12
 const ATOMS = new Set("true false null".split(" "));
 
 interface State {
-  /** How many comments there are around, as they can be nested */
+  /** Nesting depth of block comments */
   comments: number;
   inString: boolean;
   inAttribute: number;
-  /** What the word before says about the next one */
+  /** Expected kind of the next identifier, based on the preceding keyword */
   expected: "" | "function" | "type" | "module";
-  /** The indentation of the lines that the open brackets are in */
+  /** Indentation of the line that contains each open bracket */
   brackets: number[];
 }
 
@@ -42,9 +42,10 @@ function comment(stream: StringStream, state: State): string {
 }
 
 /**
- * Colors for what can be told from a few characters, which is there at once
+ * Syntax highlighting based on single tokens, which is available immediately
  *
- * What the names really are comes from the compiler a moment later (see `intelligence.ts`).
+ * Highlighting that depends on what a name refers to is added by `intelligence.ts` after the
+ * analysis.
  */
 export const alumina = StreamLanguage.define<State>({
   name: "alumina",
@@ -147,7 +148,7 @@ export const alumina = StreamLanguage.define<State>({
   },
 });
 
-/** Assembly for x86-64 and AArch64, without the finer points of either */
+/** Simplified syntax highlighting for x86-64 and AArch64 assembly */
 export const assembly = StreamLanguage.define<{ isStart: boolean }>({
   name: "assembly",
   startState: () => ({ isStart: true }),
@@ -202,7 +203,7 @@ export const llvmIr = StreamLanguage.define<object>({
   },
 });
 
-/** The classes have their colors in `styles/code.css`, where they can depend on the theme. */
+/** The colors of these classes are defined in `styles/code.css`, because they depend on the theme. */
 export const highlightStyle = HighlightStyle.define([
   { tag: tags.comment, class: "tok-comment" },
   { tag: tags.docComment, class: "tok-doc" },
@@ -223,7 +224,7 @@ export const highlightStyle = HighlightStyle.define([
   { tag: tags.operator, class: "tok-operator" },
 ]);
 
-/** Blocks end with a line that is indented as much as the one that they start in. */
+/** Fold from a line that ends with an opening bracket to the next line with the same indentation. */
 export const folding = foldService.of((state, from, to) => {
   const line = state.doc.lineAt(from);
   if (!/[{([]\s*(?:\/\/.*)?$/.test(line.text)) return null;

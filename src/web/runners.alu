@@ -1,7 +1,8 @@
-//! Finding a runner that has nothing to do
+//! Finding an idle runner
 //!
-//! There are several, each of which does one thing at a time. The host name that they share
-//! resolves to the addresses of all of them. Nobody keeps track of which is busy: they say so.
+//! All runners share a host name that resolves to the addresses of all replicas. Each runner
+//! handles one job at a time and reports whether it is ready or busy when `web` connects. No
+//! central registry is needed.
 
 use std::collections::Vector;
 use std::net::{NameLookup, SocketAddr, AddrKind};
@@ -15,10 +16,10 @@ use json::JsonValue;
 struct Runners {
     host: &[u8],
     port: u16,
-    /// How many can wait at most
+    /// Maximum number of queued requests
     max_waiting: usize,
     _lock: Mutex,
-    /// Who waits for a runner, in the order in which they came
+    /// Tickets of the queued requests, in order of arrival
     _waiting: Vector<u64>,
     _next_ticket: u64,
 }
@@ -35,7 +36,7 @@ impl Runners {
         }
     }
 
-    /// Get in line. Returns a ticket, or none if the line is too long.
+    /// Enter the queue. Returns a ticket, or `none` if the queue is full.
     fn join(self: &mut Runners) -> Option<u64> {
         self._lock.lock();
         defer self._lock.unlock();
@@ -48,7 +49,7 @@ impl Runners {
         Option::some(ticket)
     }
 
-    /// How many others are first
+    /// Number of requests ahead of this one in the queue
     fn position(self: &mut Runners, ticket: u64) -> usize {
         self._lock.lock();
         defer self._lock.unlock();
@@ -73,9 +74,9 @@ impl Runners {
         self._waiting = rest;
     }
 
-    /// Connect to any runner that has nothing to do, if there is one.
+    /// Connect to an idle runner, if there is one.
     ///
-    /// Its first message is appended to `ready`.
+    /// The runner's `ready` event is written to `ready`.
     fn connect(self: &Runners, ready: &mut std::string::StringBuf) -> Option<Channel> {
         let addresses: Vector<SocketAddr> = Vector::new();
         defer addresses.free();
@@ -91,7 +92,7 @@ impl Runners {
             return Option::none();
         }
 
-        // Start somewhere, so that not everybody asks the same one first.
+        // Start with a random address to distribute the load.
         let first = thread_rng().next(0usize..addresses.len());
         for i in 0usize..addresses.len() {
             let channel = _try_connect(&addresses[(first + i) % addresses.len()], ready);
@@ -123,7 +124,7 @@ fn _try_connect(address: &SocketAddr, ready: &mut std::string::StringBuf) -> Opt
     let one: libc::c_int = 1;
     libc::setsockopt(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY, &one as &void, 4);
 
-    // It either says that it is ready, or that it is busy.
+    // The first message is either `ready` or `busy`.
     if http::wait(fd, libc::POLLIN, 1.0) {
         channel.receive();
         let message = channel.next();

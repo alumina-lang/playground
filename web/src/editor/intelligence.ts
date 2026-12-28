@@ -14,11 +14,11 @@ import { debounce, element } from "../ui/dom";
 import { findFixes, type Fix } from "./fixes";
 import { renderCode, renderInline, renderMarkdown } from "./markdown";
 
-/** What the editor needs from the page around it */
+/** Dependencies that the page provides to the editor extensions */
 export interface Host {
   analyzer: Analyzer;
   onAnalysis(analysis: Analysis): void;
-  /** Go to something in the standard library. */
+  /** Navigate to a definition in the standard library. */
   onDefinition(definition: Definition): void;
 }
 
@@ -98,14 +98,14 @@ export function renderDiagnostic(diagnostic: Diagnostic): HTMLElement {
   return result;
 }
 
-/** Show diagnostics in the editor, whether they are from the analyzer or from the compiler. */
+/** Display diagnostics from the analyzer or the compiler in the editor. */
 export function showDiagnostics(view: EditorView, diagnostics: Diagnostic[], importAt: number): void {
   const { doc } = view.state;
   const shown: EditorDiagnostic[] = [];
   for (const diagnostic of diagnostics) {
     if (!diagnostic.range || diagnostic.range.to > doc.length) continue;
     const { from, to } = diagnostic.range;
-    // (Of something that goes on for lines, the first one is enough.)
+    // Only underline the first line of ranges that span multiple lines.
     const end = Math.min(to, doc.lineAt(from).to);
     shown.push({
       from,
@@ -123,7 +123,7 @@ export function showDiagnostics(view: EditorView, diagnostics: Diagnostic[], imp
   view.dispatch(setDiagnostics(view.state, shown));
 }
 
-// -- Analysis after each change --
+// -- Analysis --
 
 function analysis(host: Host): Extension {
   return ViewPlugin.define((view) => {
@@ -139,7 +139,7 @@ function analysis(host: Host): Extension {
       const { doc } = view.state;
       try {
         const result = await host.analyzer.ask("analyze", doc.toString());
-        // (If it has changed since, there will be another one.)
+        // Discard the result if the program has changed. Another analysis is already queued.
         if (view.state.doc.eq(doc)) {
           view.dispatch({ effects: setAnalysis.of(result) });
           showDiagnostics(view, result.diagnostics, result.importAt);
@@ -188,7 +188,7 @@ const TEST_COMPLETION: EditorCompletion = {
   label: "#[test]", type: "keyword", detail: "unit test", apply: snippet("#[test]\nfn test_${name}() {\n\t${}\n}"),
 };
 
-/** The parameters in a signature, and what is around them */
+/** Split a function signature into its parameters and the parts before and after them. */
 export function splitSignature(code: string): { before: string; parameters: string[]; after: string } {
   let start = -1;
   let depth = 0;
@@ -198,7 +198,7 @@ export function splitSignature(code: string): { before: string; parameters: stri
   for (let i = 0; i < code.length; i++) {
     const c = code[i];
     if (start < 0) {
-      // (The type parameters can have brackets of their own.)
+      // Skip parentheses in the generic parameters, as in `F: Fn(i32)`.
       if (c === "<") angles++;
       else if (c === ">" && code[i - 1] !== "-") angles--;
       else if (c === "(" && angles === 0) start = last = i + 1;
@@ -249,7 +249,7 @@ function toEditorCompletion(
     info: describe,
     apply(view, _completion, from, to) {
       if (completion.import) {
-        // (Before the text itself, so that is what the undo restores.)
+        // Insert the import first, as a separate undo step.
         const at = importAt();
         if (at <= from) {
           const line = `use ${completion.import};\n${needsEmptyLine(view, at) ? "\n" : ""}`;
@@ -269,7 +269,7 @@ function toEditorCompletion(
   };
 }
 
-/** Whether there would be code right after a `use` that is inserted */
+/** Whether an empty line is needed to separate an inserted `use` from the code that follows */
 function needsEmptyLine(view: EditorView, at: number): boolean {
   const line = view.state.doc.lineAt(at);
   return at === 0 && !line.text.startsWith("use ") && line.text.trim() !== "";
@@ -324,7 +324,7 @@ function completion(host: Host): Extension {
   });
 }
 
-// -- What is shown about a name --
+// -- Hover and symbol information --
 
 function renderInfo(code: string, path: string, documentation: string): HTMLElement {
   const result = element("div", { class: "info" });
@@ -340,7 +340,10 @@ function renderInfo(code: string, path: string, documentation: string): HTMLElem
 
 const DOCS = "https://docs.alumina-lang.net";
 
-/** Where the documentation has something from the standard library, if that is certain */
+/**
+ * Get the URL of a symbol's API documentation. Returns undefined if the page cannot be determined
+ * reliably.
+ */
 function documentationLink(hover: Hover): string | undefined {
   const path = hover.kind === "module" ? hover.code.replace(/^mod /, "") : hover.path;
   if (!/^std(::\w+)*$/.test(path)) return undefined;
@@ -374,7 +377,7 @@ function hover(host: Host): Extension {
   }, { hoverTime: 250 });
 }
 
-// -- Signatures --
+// -- Signature help --
 
 const setCall = StateEffect.define<{ call: Call; at: number } | null>();
 
@@ -395,7 +398,7 @@ const callTooltip = StateField.define<Tooltip | null>({
 function renderCall(call: Call): HTMLElement {
   const { before, parameters, after } = splitSignature(call.code);
   const code = element("pre", { class: "info-code" }, before);
-  // (The last parameter of a macro can be for any number of arguments.)
+  // The last parameter of a macro can be variadic and match any number of arguments.
   const isLast = parameters.length > 0 && call.argument >= parameters.length && parameters[parameters.length - 1].endsWith("...");
   const active = isLast ? parameters.length - 1 : call.argument;
   parameters.forEach((parameter, i) => {
@@ -449,7 +452,7 @@ function textBefore(state: EditorState): string {
   return state.sliceDoc(Math.max(0, head - 3), head);
 }
 
-// -- The same name elsewhere --
+// -- Occurrences of the symbol at the cursor --
 
 const setOccurrences = StateEffect.define<DecorationSet>();
 
@@ -508,7 +511,7 @@ async function goToDefinition(host: Host, view: EditorView, at: number): Promise
   else reveal(view, definition.from, definition.to);
 }
 
-// -- Renaming --
+// -- Rename --
 
 const setRename = StateEffect.define<Tooltip | null>();
 
@@ -573,7 +576,7 @@ async function rename(host: Host, view: EditorView): Promise<void> {
   });
 }
 
-/** Everything that the editor knows from the compiler */
+/** All editor extensions that use the analyzer */
 export function intelligence(host: Host): Extension {
   return [
     annotations,
@@ -608,7 +611,7 @@ export function intelligence(host: Host): Extension {
         void goToDefinition(host, view, at);
         return true;
       },
-      // While the key is down, names look like links.
+      // Style symbols as links while the modifier key is pressed.
       keydown: (event, view) => void view.dom.classList.toggle("is-linking", event.ctrlKey || event.metaKey),
       keyup: (event, view) => void view.dom.classList.toggle("is-linking", event.ctrlKey || event.metaKey),
     }),

@@ -1,6 +1,6 @@
 #![docs(no_index)]
 
-//! An HTTP/1.1 server
+//! HTTP/1.1 server
 //!
 //! ```rust,ignore
 //! use http::{Request, Connection};
@@ -11,26 +11,26 @@
 //! });
 //! ```
 //!
-//! Each connection has a thread, so a handler is ordinary code that can take its time. There is no
-//! TLS: like most HTTP servers, this one expects to be behind a proxy that does it. It does not
-//! expect the proxy to protect it, though. All that a client sends has a limit in size and in time.
+//! Each connection is handled by its own thread, so handlers can use blocking I/O. TLS is not
+//! supported and should be terminated by a reverse proxy. The server does not rely on the proxy for
+//! protection against malicious clients: request sizes and durations are limited (see [Limits]).
 //!
-//! [websocket] takes over a connection from there.
+//! Use [websocket] to upgrade a connection to the WebSocket protocol.
 
 use std::collections::Vector;
 use std::string::{StringBuf, equals_ignore_case, split_once, split, trim, contains, find};
 use std::io::{Error, Result};
 use std::time::Instant;
 
-/// What clients can send at most
+/// Limits on what a client can send
 struct Limits {
-    /// The request line and all headers together, in bytes
+    /// Maximum combined size of the request line and headers, in bytes
     head: usize,
-    /// The body, in bytes
+    /// Maximum size of the request body, in bytes
     body: usize,
-    /// How long a client can take to send a request, in seconds
+    /// Maximum time to receive a complete request, in seconds
     seconds: f64,
-    /// How long a connection can have nothing to do, in seconds
+    /// Maximum time that a connection can stay idle between requests, in seconds
     idle_seconds: f64,
 }
 
@@ -45,23 +45,24 @@ struct Header {
     value: &[u8],
 }
 
-/// A request, as it was received
+/// An HTTP request
 ///
-/// All of its slices are parts of what was received. They are valid until the next request.
+/// All slices point into the connection's receive buffer and are only valid until the next request
+/// is read.
 struct Request {
     method: &[u8],
-    /// The path, without the query. It is not decoded (see [percent_decode]).
+    /// The path without the query string. It is not percent-decoded (see [percent_decode]).
     path: &[u8],
-    /// What comes after `?`, or an empty string
+    /// The query string without the leading `?`, or an empty string
     query: &[u8],
     headers: Vector<Header>,
     body: &[u8],
-    /// Whether the client can go on using the connection after this
+    /// Whether the client allows the connection to be reused for further requests
     keep_alive: bool,
 }
 
 impl Request {
-    /// The value of a header. Its name can be in upper or lower case.
+    /// Get the value of a header. The name is case-insensitive.
     fn header(self: &Request, name: &[u8]) -> Option<&[u8]> {
         for header in self.headers {
             if header.name.equals_ignore_case(name) {
@@ -71,7 +72,7 @@ impl Request {
         Option::none()
     }
 
-    /// Whether a header with a list of values has this one.
+    /// Check whether a header with a comma-separated list of values contains the given value.
     fn header_has(self: &Request, name: &[u8], value: &[u8]) -> bool {
         for header in self.headers {
             if header.name.equals_ignore_case(name) {
@@ -86,7 +87,7 @@ impl Request {
         false
     }
 
-    /// The decoded value of a parameter in the query. To be freed by the caller.
+    /// Get the decoded value of a query parameter. The result must be freed by the caller.
     fn query_parameter(self: &Request, name: &[u8]) -> Option<StringBuf> {
         for pair in self.query.split("&") {
             let (key, value) = pair.split_once("=").unwrap_or((pair, "" as &[u8]));
@@ -103,10 +104,10 @@ impl Request {
     }
 }
 
-/// Parse the request line and the headers (without the empty line at the end).
+/// Parse the request line and headers, excluding the empty line that ends them.
 ///
-/// This is strict: whatever is ambiguous about where a request ends, or could be understood in
-/// another way by a proxy, is an error. The error is the status code to respond with.
+/// To prevent request smuggling, the parser rejects any request whose length is ambiguous or that a
+/// proxy might interpret differently. Errors are HTTP status codes.
 fn parse_head(head: &[u8]) -> std::result::Result<Request, i32> {
     let (line, rest) = head.split_once("\r\n").unwrap_or((head, "" as &[u8]));
 
@@ -161,10 +162,11 @@ fn parse_head(head: &[u8]) -> std::result::Result<Request, i32> {
     Result::ok(request)
 }
 
-/// The length of the body of a request, or the status code to respond with if there is none that
-/// everybody would agree on.
+/// Determine the length of the request body.
+///
+/// Returns an HTTP status code as the error if the length is invalid, ambiguous, or over the limit.
 fn body_length(request: &Request, limit: usize) -> std::result::Result<usize, i32> {
-    // (There is hardly any client that does this. Browsers do not.)
+    // Chunked request bodies are not supported. Browsers do not send them.
     if request.header("transfer-encoding").is_some() {
         return Result::err(501);
     }
@@ -214,9 +216,10 @@ fn _is_header_value(text: &[u8]) -> bool {
     true
 }
 
-/// Decode `%20` and the like, and `+` as a space if `plus` is set, as in a query.
+/// Decode percent-encoded characters. If `plus` is set, `+` is decoded as a space, as in query
+/// strings.
 ///
-/// None if it is not valid. To be freed by the caller.
+/// Returns `none` if the encoding is invalid. The result must be freed by the caller.
 fn percent_decode(text: &[u8], plus: bool) -> Option<StringBuf> {
     let result = StringBuf::with_capacity(text.len());
     let i = 0usize;
@@ -242,7 +245,7 @@ fn percent_decode(text: &[u8], plus: bool) -> Option<StringBuf> {
     Option::some(result)
 }
 
-/// The usual text for a status code
+/// The standard reason phrase for a status code
 fn reason(status: i32) -> &[u8] {
     switch status {
         101 => "Switching Protocols",
@@ -271,26 +274,26 @@ fn reason(status: i32) -> &[u8] {
     }
 }
 
-/// A connection with a client
+/// A client connection
 struct Connection {
     fd: libc::c_int,
-    /// The address of the client, as text
+    /// The client's IP address
     peer: StringBuf,
     limits: Limits,
-    /// The connection is to be closed after this response.
+    /// Close the connection after the current response.
     closing: bool,
-    /// Whether a response was sent to the current request
+    /// Whether a response to the current request has been sent
     responded: bool,
-    /// Only the headers of the response are sent, for a `HEAD` request.
+    /// Whether to omit the response body, because the current request is a `HEAD` request
     _head_only: bool,
     _buffer: StringBuf,
-    /// Bytes at the start of the buffer that are done with
+    /// Number of bytes at the start of the buffer that have already been processed
     _used: usize,
     _extra_headers: StringBuf,
 }
 
 impl Connection {
-    /// Take over a connected socket.
+    /// Create a connection from a connected socket, which it takes ownership of.
     fn new(fd: libc::c_int, peer: StringBuf, limits: Limits) -> Connection {
         Connection {
             fd: fd,
@@ -307,13 +310,14 @@ impl Connection {
 
     /// Wait for the next request.
     ///
-    /// There is none if the client is gone, or did something that it was told about already.
+    /// Returns `none` if the connection was closed, timed out, or sent an invalid request, in which
+    /// case the error response has already been sent.
     fn next_request(self: &mut Connection) -> Option<Request> {
         if self.closing {
             return Option::none();
         }
 
-        // Requests can follow each other without waiting for the response.
+        // With pipelining, the buffer may already contain the start of the next request.
         let rest = StringBuf::from_slice(self._buffer[self._used..]);
         self._buffer.free();
         self._buffer = rest;
@@ -376,7 +380,8 @@ impl Connection {
             }
         }
 
-        // (The buffer may be somewhere else now, so this has to be done again.)
+        // Receiving the body may have reallocated the buffer, which invalidates the slices in the
+        // request, so the headers are parsed again.
         let request = parse_head(self._buffer[..head_end]).unwrap();
         request.body = self._buffer[body_start..end];
         self._used = end;
@@ -385,14 +390,18 @@ impl Connection {
         Option::some(request)
     }
 
-    /// What was received after the last request, which belongs to another protocol.
+    /// Take the bytes received after the last request. After a protocol upgrade, they belong to the
+    /// new protocol.
     fn take_rest(self: &mut Connection) -> &[u8] {
         let rest = self._buffer[self._used..];
         self._used = self._buffer.len();
         rest
     }
 
-    /// Receive some bytes into the buffer. Returns whether there were any.
+    /// Read available bytes into the buffer, waiting up to `seconds`.
+    ///
+    /// Returns false if nothing was received because of a timeout, an error, or a closed
+    /// connection.
     fn _receive(self: &mut Connection, seconds: f64) -> bool {
         if seconds <= 0.0 || !wait(self.fd, libc::POLLIN, seconds) {
             return false;
@@ -408,7 +417,7 @@ impl Connection {
 
     /// Add a header to the next response.
     fn set_header(self: &mut Connection, name: &[u8], value: &[u8]) {
-        // (Nobody gets to add more than one.)
+        // Reject invalid characters to prevent header injection.
         assert!(_is_token(name) && _is_header_value(value));
         self._extra_headers.extend_from_slice(name);
         self._extra_headers.extend_from_slice(": ");
@@ -418,7 +427,7 @@ impl Connection {
 
     /// Send a response.
     ///
-    /// The `Content-Type` header is left out if it is empty.
+    /// If `content_type` is empty, the `Content-Type` header is omitted.
     fn respond(self: &mut Connection, status: i32, content_type: &[u8], body: &[u8]) {
         use std::fmt::write;
 
@@ -439,7 +448,7 @@ impl Connection {
         self._extra_headers.clear();
         self.responded = true;
 
-        // Small ones are sent as one piece.
+        // Send small responses in a single write.
         if self._head_only || status == 304 {
             self.send(head[..]);
         } else if body.len() <= 16384 {
@@ -451,10 +460,10 @@ impl Connection {
         }
     }
 
-    /// Send bytes as they are. If this fails, or takes too long, the connection is closed.
+    /// Send raw bytes. If this fails or times out, the connection is marked for closing.
     fn send(self: &mut Connection, bytes: &[u8]) {
         let started = Instant::now();
-        // (Large responses get more time.)
+        // Allow more time for large responses, assuming a minimum throughput of 20 kB/s.
         let limit = self.limits.seconds + bytes.len() as f64 / 20000.0;
         while bytes.len() > 0 {
             let n = libc::send(self.fd, bytes.as_ptr() as &void, bytes.len(), libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT);
@@ -471,7 +480,8 @@ impl Connection {
         }
     }
 
-    /// Respond to something that is not a proper request, after which there is no way to go on.
+    /// Respond with an error and close the connection, because the start of the next request can no
+    /// longer be determined reliably.
     fn _refuse(self: &mut Connection, status: i32) {
         self.closing = true;
         self.respond(status, "text/plain", reason(status));
@@ -479,8 +489,9 @@ impl Connection {
 
     /// @ std::mem::Freeable::free
     fn free(self: &mut Connection) {
-        // The client may still be sending. If the socket was closed right away, the client's
-        // system could throw away the response. So wait a little for the other side.
+        // Closing a socket with unread data sends a TCP reset, which can discard the response
+        // before the client has read it. Shut down the write side first, then drain incoming data
+        // for a limited time.
         libc::shutdown(self.fd, libc::SHUT_WR);
         let bytes: [u8; 4096];
         for _ in 0..16 {
@@ -495,7 +506,7 @@ impl Connection {
     }
 }
 
-/// Wait until a file descriptor is ready, or for so many seconds. Returns whether it is.
+/// Wait until a file descriptor is ready for the given events. Returns false on timeout.
 fn wait(fd: libc::c_int, events: libc::c_short, seconds: f64) -> bool {
     let until = Instant::now();
     loop {
@@ -587,7 +598,7 @@ mod tests {
         let limits = Limits { head: 100, body: 100, seconds: 0.2, idle_seconds: 0.2 };
         let connection = Connection::new(fds[0], StringBuf::new(), limits);
 
-        // Two requests at once, the second one of which is not complete
+        // Two pipelined requests, the second of which is incomplete
         let text = "POST /1 HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcGET /2 HTTP/1.1\r\n";
         libc::write(fds[1], text.as_ptr() as &void, text.len());
         let request = connection.next_request().unwrap();

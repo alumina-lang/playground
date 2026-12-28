@@ -1,6 +1,6 @@
 import { element, find } from "./dom";
 
-/** Show something in front of the page. */
+/** Show a modal dialog. */
 export function showDialog(title: string, className: string, ...content: (Node | string)[]): HTMLDialogElement {
   const dialog = element(
     "dialog", { class: className, attributes: { "aria-label": title } },
@@ -10,7 +10,7 @@ export function showDialog(title: string, className: string, ...content: (Node |
     ...content,
   );
   dialog.onclick = (event) => {
-    // (The dialog itself is only hit outside of what is in it.)
+    // The event target is only the dialog itself if the click was on the backdrop.
     if (event.target === dialog) dialog.close();
   };
   dialog.onclose = () => dialog.remove();
@@ -19,7 +19,7 @@ export function showDialog(title: string, className: string, ...content: (Node |
   return dialog;
 }
 
-/** Say something for a moment. */
+/** Show a temporary notification. */
 export function toast(message: string, action?: { name: string; run(): void }): void {
   const result = element("div", { class: "toast" }, message);
   const close = () => result.remove();

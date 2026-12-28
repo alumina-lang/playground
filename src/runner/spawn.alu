@@ -7,26 +7,26 @@ use sandbox::Resource;
 use sandbox::seccomp::{Listener, receive_fd, send_fd};
 use runner::policy;
 
-/// Limits of a single process. Those of all processes together are up to the [runner::supervisor].
+/// Limits for each individual process. [runner::supervisor] enforces the limits for the whole job.
 struct ProcessLimits {
     address_space: u64,
     cpu_seconds: u64,
     file_size: u64,
 }
 
-/// Where the standard streams of a process go
+/// What the standard streams of a process are connected to
 enum Streams {
-    /// A terminal, which it also gets input from
+    /// A pseudoterminal for input and output
     Terminal,
-    /// A pipe, without input
+    /// A pipe for output, and `/dev/null` for input
     Pipe,
 }
 
 struct Child {
     pid: libc::pid_t,
-    /// Our side of the terminal or the pipe, which does not block
+    /// The runner's end of the pseudoterminal or pipe, in non-blocking mode
     stream: libc::c_int,
-    /// Receives the system calls that the runner has to carry out
+    /// Receives system calls that the supervisor handles
     listener: Option<Listener>,
 }
 
@@ -42,7 +42,7 @@ impl Child {
 
 struct Options {
     streams: Streams,
-    /// Whether it can have sockets (see [runner::loopback])
+    /// Whether to allow loopback networking (see [runner::loopback])
     network: bool,
     limits: ProcessLimits,
     landlock: i32,
@@ -64,7 +64,7 @@ static ENVIRONMENT: &[&[u8]] = &[
     "COLORTERM=truecolor\0"
 ];
 
-/// Start a program in the sandbox, in [policy::WORK_DIR].
+/// Start a program in the sandbox, with [policy::WORK_DIR] as its working directory.
 fn spawn(args: &[&[u8]], options: &Options) -> Result<Child> {
     let (ours, theirs) = _open_streams(options)?;
     defer libc::close(theirs);
@@ -89,7 +89,8 @@ fn spawn(args: &[&[u8]], options: &Options) -> Result<Child> {
         return Result::err(error);
     }
     if pid == 0 {
-        // Whatever happens, this process must not go on as a second runner.
+        // The child must exit even if it panics. Otherwise, it would return and act as a second
+        // runner.
         let _ = std::panicking::catch_panic(|&c_args, =theirs, &sockets, =options| {
             _run_child(&c_args[0], theirs, sockets[1], options);
         });
@@ -107,7 +108,8 @@ fn spawn(args: &[&[u8]], options: &Options) -> Result<Child> {
         child.listener = Option::some(Listener { fd: fd.unwrap() });
     }
 
-    // The child only sends something more if it has not become the program.
+    // If `execve` succeeds, the socket is closed and this reads nothing. Otherwise, the child sends
+    // the error code.
     let errno: libc::c_int = 0;
     if libc::read(sockets[0], &errno as &mut void, 4) != 0 {
         child.close();
@@ -157,7 +159,7 @@ fn _run_child(args: &&mut libc::c_char, stream: libc::c_int, socket: libc::c_int
 }
 
 fn _enter_sandbox(stream: libc::c_int, socket: libc::c_int, options: &Options) -> Result<()> {
-    // The runner blocks the signals that it reads from a file descriptor.
+    // Signals that the runner receives through a signalfd are blocked. Reset the inherited mask.
     let signals: libc::sigset_t;
     libc::sigemptyset(&signals);
     libc::sigprocmask(libc::SIG_SETMASK, &signals, null);
@@ -173,14 +175,15 @@ fn _enter_sandbox(stream: libc::c_int, socket: libc::c_int, options: &Options) -
     }
     sandbox::check(libc::dup2(stream, 1))?;
     sandbox::check(libc::dup2(stream, 2))?;
-    // Nothing else is inherited: all others are closed by `execve`.
+    // Close all other file descriptors on `execve`.
     sandbox::check(libc::syscall(libc::SYS_close_range, 3u32, ~0u32, 4u32 /* CLOSE_RANGE_CLOEXEC */))?;
 
-    // If memory runs out after all, it should be this process that has to go. And the runner should
-    // get to see it before that.
+    // If the container runs out of memory, make the kernel kill this process instead of the runner.
+    // The lower priority ensures that the supervisor gets scheduled in time to enforce limits.
     _write_file("/proc/self/oom_score_adj\0", "1000");
     libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-    // Huge pages make it possible to use memory faster than the runner can count.
+    // Transparent huge pages would let a program allocate memory faster than the supervisor can
+    // measure it.
     libc::prctl(libc::PR_SET_THP_DISABLE, 1u64, 0u64, 0u64, 0u64);
 
     sandbox::check(libc::chdir("/work\0".as_ptr() as &libc::c_char))?;
@@ -195,8 +198,9 @@ fn _enter_sandbox(stream: libc::c_int, socket: libc::c_int, options: &Options) -
     sandbox::limit(Resource::LockedMemory, 1 << 20)?;
     sandbox::limit(Resource::MessageQueues, 0)?;
     sandbox::limit(Resource::PendingSignals, 256)?;
-    // (This one counts all processes of the user, also those in other containers. It is only for
-    // the case that the supervisor cannot keep up.)
+    // This counts all processes with the same user ID, including those in other containers on the
+    // node, so it has to be generous. The supervisor enforces the actual limit, and this is a
+    // fallback in case it cannot keep up.
     sandbox::limit(Resource::Tasks, 1024)?;
 
     sandbox::no_new_privileges()?;

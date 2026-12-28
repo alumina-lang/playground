@@ -10,7 +10,7 @@ beforeAll(async () => {
   engine = await Engine.create(await WebAssembly.compile(generated("analyzer.wasm")), generated("sysroot.bin"));
 });
 
-/** The text without the `¦` in it, and where that was */
+/** Remove the `¦` marker from a text and return its position. */
 function place(text: string): [string, number] {
   const at = text.indexOf("¦");
   return [text.slice(0, at) + text.slice(at + 1), at];
@@ -129,7 +129,7 @@ describe("completion", () => {
 });
 
 test("after a crash, everything still works", async () => {
-  // (This is far outside of its memory.)
+  // This offset is far outside of the module's memory and causes a trap.
   await expect(engine.documentation("fn main() {}", 0, [0, 4_000_000_000, 4_000_000_001])).rejects.toThrow();
   expect((await engine.analyze("fn main() {}")).symbols).toHaveLength(1);
 });

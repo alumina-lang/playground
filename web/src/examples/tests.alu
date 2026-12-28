@@ -1,13 +1,14 @@
-//! Run all the tests, or just one with the arrow next to it.
+//! Click "Run tests" to run all tests, or use the arrow in the gutter to run
+//! one.
 
-/// The number that a Roman numeral stands for
+/// Parses a Roman numeral. Returns `none` if it contains invalid characters.
 fn from_roman(text: &[u8]) -> Option<i32> {
     use std::option::try;
 
     let total = 0;
     for i in 0usize..text.len() {
         let value = digit(text[i])?;
-        // A smaller one before a larger one is subtracted: IV, XC, ...
+        // A digit before a larger one is subtracted, as in IV or XC.
         if i + 1 < text.len() && value < digit(text[i + 1])? {
             total -= value;
         } else {
@@ -51,7 +52,7 @@ mod tests {
 
     #[test]
     fn test_empty() {
-        // This one is wrong. Or is the function?
+        // This test fails, because the function returns 0 for an empty string.
         assert!(from_roman("").is_none());
     }
 

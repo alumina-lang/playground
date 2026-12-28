@@ -1,17 +1,20 @@
 #![cfg(target_os = "linux")]
 #![docs(no_index)]
 
-//! Building blocks for running code that is not trusted on Linux, without privileges
+//! Building blocks for sandboxing untrusted code on Linux without privileges
 //!
-//! Nothing here needs root, user namespaces or a particular container runtime. Everything is
-//! something that a process can only give up, for itself and all that it will ever start:
+//! Nothing here requires root, user namespaces, or support from the container runtime. Each
+//! mechanism is an irreversible restriction that a process applies to itself, and that its children
+//! inherit:
 //!
-//! - [landlock] limits which files can be reached and what can be done with them,
-//! - [seccomp] limits which system calls can be made at all,
-//! - [seccomp::Listener] lets another process carry out some of these calls instead,
-//! - [limit] and [no_new_privileges] are the classic ones.
+//! - [landlock] restricts filesystem and network access,
+//! - [seccomp] restricts which system calls are allowed,
+//! - [seccomp::Listener] lets a supervisor process handle selected system calls on behalf of the
+//!   sandboxed process,
+//! - [limit] sets resource limits, and [no_new_privileges] disables privilege escalation through
+//!   set-user-ID programs.
 //!
-//! They are meant to be used between `fork` and `exec`:
+//! They are meant to be applied in the child process between `fork` and `exec`:
 //!
 //! ```rust,ignore
 //! sandbox::no_new_privileges()?;
@@ -30,46 +33,52 @@
 
 use std::io::{Error, Result};
 
-/// What a process can use, see [limit]
+/// A resource that can be limited with [limit]
 enum Resource {
     /// Size of the address space, in bytes
     AddressSpace = libc::RLIMIT_AS as i32,
     /// Size of a core dump, in bytes
     CoreDump = libc::RLIMIT_CORE as i32,
-    /// Processor time, in seconds
+    /// CPU time, in seconds
     CpuTime = libc::RLIMIT_CPU as i32,
-    /// Size of any file that is written, in bytes
+    /// Maximum size of a file that the process writes, in bytes
     FileSize = libc::RLIMIT_FSIZE as i32,
-    /// Memory that cannot be paged out, in bytes
+    /// Memory locked into RAM (`mlock`), in bytes
     LockedMemory = libc::RLIMIT_MEMLOCK as i32,
-    /// POSIX message queues, in bytes
+    /// Total size of POSIX message queues, in bytes
     MessageQueues = libc::RLIMIT_MSGQUEUE as i32,
-    /// The highest file descriptor, plus one
+    /// Maximum file descriptor number, plus one
     OpenFiles = libc::RLIMIT_NOFILE as i32,
-    /// Processes and threads of the same *user*, wherever they are
+    /// Number of processes and threads with the same real user ID, including those outside the
+    /// sandbox
     Tasks = libc::RLIMIT_NPROC as i32,
-    /// Signals waiting to be delivered
+    /// Number of queued signals
     PendingSignals = libc::RLIMIT_SIGPENDING as i32,
     /// Size of the stack of the main thread, in bytes
     Stack = libc::RLIMIT_STACK as i32,
 }
 
-/// Limit what this process and each of its descendants can use, for good.
+/// Set both the soft and the hard limit for a resource.
+///
+/// Limits apply to each process individually, are inherited by children, and cannot be raised again
+/// without privileges.
 fn limit(resource: Resource, value: u64) -> Result<()> {
     let limit = libc::rlimit { rlim_cur: value, rlim_max: value };
     check(libc::setrlimit(resource as libc::__rlimit_resource_t, &limit))?;
     Result::ok(())
 }
 
-/// Give up on ever gaining privileges, such as by running a set-user-ID program.
+/// Set `no_new_privs`, so that executing a program can never grant additional privileges (e.g.
+/// through the set-user-ID bit).
 ///
-/// Both [landlock] and [seccomp] need this first (unless the process is privileged).
+/// Unprivileged processes must call this before enforcing a [landlock] ruleset or installing a
+/// [seccomp] filter.
 fn no_new_privileges() -> Result<()> {
     check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1u64, 0u64, 0u64, 0u64))?;
     Result::ok(())
 }
 
-/// `ret`, or the error in `errno` if it is negative.
+/// Convert the return value of a system call to a [Result], reading `errno` if it is negative.
 fn check<T: std::builtins::Signed>(ret: T) -> Result<T> {
     if ret < 0 {
         Result::err(Error::from_errno())
@@ -80,7 +89,7 @@ fn check<T: std::builtins::Signed>(ret: T) -> Result<T> {
 
 #[cfg(test)]
 mod tests {
-    /// Run a function in a child process, and return its exit code.
+    /// Run a function in a child process and return its exit code.
     fn in_child(f: fn() -> i32) -> i32 {
         let pid = libc::fork();
         assert!(pid >= 0);
@@ -96,7 +105,7 @@ mod tests {
     fn test_limit() {
         assert_eq!(in_child(|| -> i32 {
             limit(Resource::OpenFiles, 10).unwrap();
-            // (There may be fewer than 10 open, but not after this many.)
+            // Some descriptors are already open, so the limit may be reached before the 10th `dup`.
             for _ in 0..10 {
                 libc::dup(0);
             }

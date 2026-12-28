@@ -1,5 +1,5 @@
-//! A function with `fn*` can `yield` a value, and continues from there when
-//! the next one is wanted.
+//! Functions declared with `fn*` are coroutines. They can `yield` values and
+//! are resumed when the next value is requested.
 
 fn* fibonacci() -> Coroutine<i64> {
     let (a, b) = (0i64, 1i64);
@@ -17,7 +17,7 @@ struct Tree {
     right: &Tree,
 }
 
-/// Walking through a tree is easy with recursion, and so is this.
+/// Coroutines can be recursive, which makes it easy to traverse a tree.
 fn* in_order(tree: &Tree) -> Coroutine<i32> {
     if tree != null {
         let left = in_order(tree.left);
@@ -34,7 +34,8 @@ fn* in_order(tree: &Tree) -> Coroutine<i32> {
     }
 }
 
-/// Values go in as well: `yield` has what was sent.
+/// Coroutines can also receive values: `yield` evaluates to the value passed to
+/// `send`.
 fn* running_average() -> Coroutine<f64, f64> {
     let (sum, count) = (0.0, 0);
     let average = 0.0;
@@ -47,7 +48,7 @@ fn* running_average() -> Coroutine<f64, f64> {
 }
 
 fn main() {
-    // There are infinitely many, but only as many as needed are computed.
+    // The sequence is infinite, but only the requested values are computed.
     let numbers = fibonacci();
     defer numbers.close();
     for n in numbers {
@@ -72,7 +73,7 @@ fn main() {
 
     let average = running_average();
     defer average.close();
-    average.send(0.0); // (Up to the first `yield`)
+    average.send(0.0); // Run up to the first `yield`.
     for value in [10.0, 20.0, 60.0] {
         print!("{} ", average.send(value).unwrap());
     }

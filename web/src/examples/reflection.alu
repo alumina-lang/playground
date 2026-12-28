@@ -1,12 +1,12 @@
-//! Print any struct as JSON. The fields are looked at while compiling: what
-//! is left at run time is as if it were written by hand. (See the assembly.)
+//! Serializes any struct to JSON. Fields are enumerated at compile time, so the
+//! generated code is equivalent to a handwritten implementation.
 
 use std::typing::{Type, is_floating_point, is_integer, is_same, is_struct};
 
 fn print_json<T>(value: &T) {
     let ty = Type::new::<T>();
 
-    // `when` is an `if` for the compiler. Only one of these is compiled.
+    // `when` is a compile-time `if`. Only the matching branch is compiled.
     when is_same::<T, &[u8]>() {
         print!("\"{}\"", *value);
     } else when is_same::<T, bool>() || is_integer::<T>() || is_floating_point::<T>() {
@@ -23,8 +23,8 @@ fn print_json<T>(value: &T) {
     } else when is_struct::<T>() {
         let fields = ty.fields();
         print!("{{");
-        // And `for const` is a loop that is unrolled, as each field has a
-        // different type.
+        // `for const` is unrolled at compile time, so the type of the loop body
+        // can be different for each field.
         for const i in 0usize..fields.len() {
             when i > 0 {
                 print!(", ");

@@ -1,5 +1,6 @@
-//! Programs run on Linux, with a file system and the usual commands. (Only
-//! there is no network, and everything is gone afterwards.)
+//! Programs run on Linux and can use the filesystem and common command-line
+//! tools. Files are removed after each run, and there is no external network
+//! access.
 
 use std::fmt::writeln;
 use std::fs::{File, FileAttr, Path, read_directory};
@@ -26,7 +27,7 @@ fn main() -> Result<(), Error> {
 
     println!("I am {} and live in {}", env().get("USER").unwrap_or("nobody"), env().get("HOME").unwrap_or("/"));
 
-    // Write a file, and ask the system about it
+    // Write a file and read its metadata.
     let path = Path::new("notes.txt");
     {
         let file = File::create(path)?;
@@ -38,7 +39,7 @@ fn main() -> Result<(), Error> {
     println!("{} has {} bytes", path, FileAttr::from_path(path)?.size());
     run("wc", &["-l", "notes.txt"])?;
 
-    // Everything is a file.
+    // Read process information from procfs.
     let file = File::open(Path::new("/proc/self/status"))?;
     defer file.close();
     let reader = BufferedReader::new(&file, 4096);

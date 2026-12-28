@@ -1,10 +1,10 @@
-//! Macros work on expressions, not on text, and are hygienic: their variables
-//! and yours never get mixed up.
+//! Macros operate on expressions instead of text. They are hygienic: variables
+//! inside a macro do not conflict with variables at the call site.
 
 use std::{line, stringify};
 use std::time::Instant;
 
-/// Runs something and says how long it took. It has the value of what it runs.
+/// Evaluates an expression, prints the elapsed time, and returns the result.
 macro timed($what, $body) {
     let start = Instant::now();
     let result = $body;
@@ -12,7 +12,7 @@ macro timed($what, $body) {
     result
 }
 
-/// Any number of arguments: `$...` repeats what is before it for each of them.
+/// Accepts any number of arguments. `$...` repeats the preceding expression.
 macro max($first, $rest...) {
     let best = $first;
     {
@@ -24,7 +24,7 @@ macro max($first, $rest...) {
     best
 }
 
-/// The expression itself, and what it turned out to be
+/// Prints an expression along with its value, and returns the value.
 macro show($e) {
     let value = $e;
     println!("line {}: {} = {}", line!(), stringify!($e), value);
@@ -41,11 +41,12 @@ fn main() {
 
     println!("the largest is {}", max!(3, 1, 4, 1, 5, 9, 2, 6));
 
-    // `$first` is only evaluated once, and `best` here is not the one in there.
+    // `$first` is evaluated only once, and `best` does not conflict with the
+    // macro.
     let best = 7;
     println!("the largest is {}", max!(best, best + 1, best * 2));
 
-    // Like functions, macros can be called like methods.
+    // Like functions, macros can be called with method syntax.
     let sum = (2 + 2).show!() + 1;
     println!("{}", sum);
 }

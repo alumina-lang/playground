@@ -6,7 +6,7 @@ import { LineMap, linkable, showLinked, showTints } from "./editor/links";
 import type { Artifact } from "./run/job";
 import { element, find } from "./ui/dom";
 
-/** Assembly and LLVM IR, next to the program that they are from */
+/** Displays assembly or LLVM IR next to the program */
 export class Listing {
   private readonly view: EditorView;
   private readonly language = new Compartment();
@@ -25,7 +25,7 @@ export class Listing {
     ]);
   }
 
-  /** Mark what belongs to a line of the program. */
+  /** Highlight a source line and the listing lines that were generated from it. */
   link(line: number, scroll: boolean): void {
     showLinked(this.program, line ? [line] : []);
     showLinked(this.view, line ? this.map.linesFor(line) : [], scroll);
@@ -48,7 +48,7 @@ export class Listing {
     this.message.hidden = false;
   }
 
-  /** The listing is not there to be looked at any more, so neither are its colors. */
+  /** Remove the line colors from the program when the listing is no longer visible. */
   hide(): void {
     showTints(this.program, new Map());
     showLinked(this.program, []);

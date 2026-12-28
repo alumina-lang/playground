@@ -17,7 +17,7 @@ fn is_prime(n: i64) -> bool {
 }
 
 fn main() {
-    // A channel hands values from one thread to another.
+    // Pass values between threads with a channel.
     let orders: Channel<i32> = Channel::new(2);
     defer orders.free();
 
@@ -35,7 +35,7 @@ fn main() {
     orders.close();
     kitchen.join().unwrap();
 
-    // A pool spreads work over a few threads.
+    // Distribute work across a fixed number of threads with a thread pool.
     let pool = ThreadPool::unbounded(4);
     let count: Atomic<i32> = Atomic::new(0);
     for part in 0i64..20 {
@@ -50,7 +50,7 @@ fn main() {
     pool.join();
     println!("{} primes below 100000", count.load(Ordering::Relaxed));
 
-    // A mutex is for everything else. What happens without it?
+    // Protect shared data with a mutex. Try removing it to see a data race.
     let balance = 0;
     let mutex = Mutex::new();
     let clerks: Vector<JoinHandle<()>> = Vector::new();

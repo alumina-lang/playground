@@ -22,7 +22,7 @@ const engine = load();
 let last: Promise<unknown> = engine;
 
 self.onmessage = ({ data }: MessageEvent<Request>) => {
-  // One after another, as there is only one memory.
+  // Process requests sequentially, because they share the same WebAssembly memory.
   last = last.catch(() => {}).then(async () => {
     const { id, method, params } = data;
     try {

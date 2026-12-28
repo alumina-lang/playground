@@ -6,7 +6,7 @@ import { element, find } from "./ui/dom";
 
 const SIGABRT = 6;
 
-/** What a program has to say: messages of the compiler, its own output, and how it ended */
+/** Output pane: compiler diagnostics, terminal, and exit status */
 export class Output {
   readonly terminal: Terminal;
   private readonly welcome = find("welcome");
@@ -15,9 +15,9 @@ export class Output {
   private readonly terminalElement = find("terminal");
   private readonly decoder = new TextDecoder();
   private compiled?: Outcome;
-  /** What the program has printed, to find out about its tests */
+  /** Incomplete last line of the output, for detecting test results and panics */
   private text = "";
-  /** Where it has panicked last */
+  /** Location of the last panic */
   private panic?: { line: number; column: number };
 
   constructor(
@@ -30,7 +30,7 @@ export class Output {
     this.terminal = new Terminal(this.terminalElement, onInput, onResize, onPlace);
   }
 
-  /** Get ready for a program. */
+  /** Reset the pane for a new run. */
   start(): void {
     this.welcome.hidden = true;
     this.problems.replaceChildren();
@@ -89,7 +89,7 @@ export class Output {
     for (const [, line, column] of this.text.matchAll(/panic at main\.alu:(\d+):(\d+)/g)) {
       this.panic = { line: Number(line), column: Number(column) };
     }
-    // (What is left is the current line.)
+    // Keep only the current line, which may still be incomplete.
     this.text = this.text.slice(this.text.lastIndexOf("\n") + 1);
   }
 
@@ -116,7 +116,7 @@ export class Output {
     );
   }
 
-  /** Show what somebody else's program has done. */
+  /** Display a stored result from a share. */
   replay(result: Result): void {
     this.start();
     if (result.compiled) this.showCompiled(result.job.source, JSON.parse(result.compiled) as Outcome, result.job.action === "check");

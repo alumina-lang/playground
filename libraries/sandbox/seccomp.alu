@@ -1,10 +1,10 @@
 #![cfg(target_os = "linux")]
 
-//! seccomp: limit which system calls a process can make
+//! seccomp-bpf: system call filtering
 //!
-//! A [Filter] decides about each system call by its number and arguments. As a filter sees nothing
-//! but numbers, it cannot check what is behind a pointer. A [Listener] can, in another process:
-//! see [Action::notify].
+//! A [Filter] decides what to do with each system call based on its number and arguments. Filters
+//! only see raw register values and cannot dereference pointers. To inspect data behind a pointer,
+//! delegate the system call to a [Listener] in another process: see [Action::notify].
 
 use std::io::{Error, Result};
 use std::collections::Vector;
@@ -20,80 +20,81 @@ const _AUDIT_ARCH: u32 = 0xc000003e;
 #[cfg(target_arch = "aarch64")]
 const _AUDIT_ARCH: u32 = 0xc00000b7;
 
-/// What happens to a system call
+/// The action to take for a system call
 struct Action {
     _ret: u32
 }
 
 impl Action {
-    /// It is made.
+    /// Execute the system call.
     fn allow() -> Action {
         Action { _ret: _RET_ALLOW }
     }
 
-    /// It is made, and logged by the kernel.
+    /// Execute the system call and have the kernel log it.
     fn log() -> Action {
         Action { _ret: _RET_LOG }
     }
 
-    /// It is not made, and fails with this error code.
+    /// Fail with the given error code without executing the system call.
     fn errno(errno: libc::c_int) -> Action {
         Action { _ret: _RET_ERRNO | (errno as u32 & 0xffff) }
     }
 
-    /// The process is killed.
+    /// Kill the process.
     fn kill() -> Action {
         Action { _ret: _RET_KILL_PROCESS }
     }
 
-    /// The [Listener] from [Filter::install_with_listener] decides what it returns.
+    /// Suspend the calling thread and let the [Listener] returned by
+    /// [Filter::install_with_listener] determine the result.
     fn notify() -> Action {
         Action { _ret: _RET_USER_NOTIF }
     }
 }
 
-/// What an argument of a system call has to be for a rule to apply
+/// A condition on a system call argument, for use with [Filter::rule_if]
 struct Condition {
     arg: u32,
     mask: u64,
     value: u64,
 }
 
-/// The argument at index `arg` (from 0) is `value`.
+/// Match if the argument at index `arg` (zero-based) equals `value`.
 ///
-/// This is for arguments that the kernel takes as a C `int` or `unsigned int`. It ignores the upper
-/// half of the register, and so does this.
+/// Use this for arguments that the kernel declares as `int` or `unsigned int`. The kernel ignores
+/// the upper 32 bits of the register in that case, and so does this condition.
 fn int_is(arg: u32, value: i64) -> Condition {
     Condition { arg: arg, mask: 0xffffffff, value: value as u64 & 0xffffffff }
 }
 
-/// Of the bits in `mask`, the C `int` at index `arg` has the ones in `value`.
+/// Match if `argument & mask == value`, for an `int` argument at index `arg`.
 fn int_has(arg: u32, mask: u32, value: u32) -> Condition {
     Condition { arg: arg, mask: mask as u64, value: value as u64 }
 }
 
-/// The argument at index `arg` is `value`, for a `long`, a size or a pointer.
+/// Match if the argument at index `arg` equals `value`, for a `long`, size, or pointer argument.
 fn long_is(arg: u32, value: u64) -> Condition {
     Condition { arg: arg, mask: ~0u64, value: value }
 }
 
-/// Of the bits in `mask`, the `long` at index `arg` has the ones in `value`.
+/// Match if `argument & mask == value`, for a `long` argument at index `arg`.
 fn long_has(arg: u32, mask: u64, value: u64) -> Condition {
     Condition { arg: arg, mask: mask, value: value }
 }
 
-/// Rules about system calls
+/// A list of rules for system calls, compiled to a BPF program
 ///
-/// The first rule that applies to a system call decides about it. If there is none, it is the
-/// default action. System calls of another architecture (such as 32-bit ones, which have other
-/// numbers) kill the process.
+/// The first matching rule determines the action. If no rule matches, the default action applies.
+/// System calls made through a different architecture's ABI (e.g. 32-bit system calls on a 64-bit
+/// kernel, which use different numbers) kill the process.
 struct Filter {
     _program: Vector<libc::sock_filter>,
     _default: Action,
 }
 
 impl Filter {
-    /// A filter without rules
+    /// Create a filter without any rules.
     fn new(default: Action) -> Filter {
         let filter = Filter { _program: Vector::new(), _default: default };
 
@@ -103,7 +104,8 @@ impl Filter {
         filter._load(0);
         #[cfg(target_arch = "x86_64")]
         {
-            // The x32 variants of all system calls
+            // Reject the x32 ABI, which reports the same architecture as x86-64 but sets bit 30 of
+            // the system call number.
             filter._jump(libc::BPF_JGE, 0x40000000, 0, 1);
             filter._return(Action::errno(libc::ENOSYS));
         }
@@ -111,12 +113,12 @@ impl Filter {
         filter
     }
 
-    /// Allow these system calls, whatever the arguments.
+    /// Allow the given system calls regardless of their arguments.
     fn allow(self: &mut Filter, calls: &[libc::c_long]) -> &mut Filter {
         self.rule(calls, Action::allow())
     }
 
-    /// What happens to these system calls, whatever the arguments.
+    /// Apply an action to the given system calls regardless of their arguments.
     fn rule(self: &mut Filter, calls: &[libc::c_long], action: Action) -> &mut Filter {
         for call in calls {
             self._jump(libc::BPF_JEQ, call as u32, 0, 1);
@@ -125,15 +127,16 @@ impl Filter {
         self
     }
 
-    /// What happens to a system call if all of the conditions are met.
+    /// Apply an action to a system call if all of the conditions match.
     fn rule_if(
         self: &mut Filter,
         call: libc::c_long,
         conditions: &[Condition],
         action: Action
     ) -> &mut Filter {
-        // Every condition takes up to 6 instructions. All that jump out of the rule go to its end,
-        // where the number of the system call is loaded again.
+        // Each condition compiles to at most 6 instructions. If a condition does not match, control
+        // jumps to the end of the rule, where the system call number is loaded again for the next
+        // rule. BPF jump offsets are 8 bits wide, which limits the length of a rule.
         let lengths = 0usize;
         for condition in conditions {
             lengths += _condition_length(&condition);
@@ -162,19 +165,21 @@ impl Filter {
         self
     }
 
-    /// Restrict the calling thread and all that it will start, for good.
+    /// Install the filter on the calling thread and all of its future children. This is
+    /// irreversible.
     ///
-    /// See also [sandbox::no_new_privileges]. If there is a filter already, both have to allow a
-    /// system call.
+    /// Unprivileged processes must call [sandbox::no_new_privileges] first. If multiple filters are
+    /// installed, the most restrictive action applies.
     fn install(self: &mut Filter) -> Result<()> {
         self._install(0)?;
         Result::ok(())
     }
 
-    /// Like [install], with a [Listener] that is notified of system calls (see [Action::notify]).
+    /// Like [install], but returns a [Listener] that receives system calls with the
+    /// [Action::notify] action.
     ///
-    /// The process waits for the answer, so the listener has to be handed to another process, see
-    /// [send_fd].
+    /// The calling thread is suspended while such a system call is pending, so the listener must be
+    /// passed to another process, e.g. with [send_fd].
     fn install_with_listener(self: &mut Filter) -> Result<Listener> {
         let fd = self._install(libc::SECCOMP_FILTER_FLAG_NEW_LISTENER)?;
         Result::ok(Listener { fd: fd as libc::c_int })
@@ -200,7 +205,7 @@ impl Filter {
         self._program.push(libc::sock_filter { code: code as u16, jt: jt, jf: jf, k: k });
     }
 
-    /// Load 32 bits of `struct seccomp_data`.
+    /// Load a 32-bit word at the given offset of `struct seccomp_data` into the accumulator.
     fn _load(self: &mut Filter, offset: u32) {
         self._push(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, offset);
     }
@@ -233,35 +238,35 @@ fn _condition_length(condition: &Condition) -> usize {
     length
 }
 
-/// A system call that a process waits for
+/// A pending system call that was delegated to a [Listener]
 struct Notification {
-    /// Identifies the notification
+    /// Unique identifier of the notification
     id: u64,
-    /// The thread that made the system call
+    /// Thread ID of the caller
     pid: libc::pid_t,
-    /// The number of the system call
+    /// System call number
     call: libc::c_long,
     args: [u64; 6],
 }
 
-/// The other end of a [Filter]: receives the system calls that it does not decide about itself
+/// The supervisor side of a [Filter], which receives system calls with the [Action::notify] action
 ///
-/// A thread that waits for an answer can be killed, or interrupted by a signal, at any time, after
-/// which its process ID may be that of another process. So, after looking at a process and before
-/// acting on what was found, check with [is_waiting].
+/// The calling thread can be killed or interrupted by a signal at any time, after which its thread
+/// ID may be reused. After reading from the caller's memory or `/proc` entry, call [is_waiting]
+/// before using the result, to make sure that it came from the right process.
 ///
-/// It is never safe to [proceed] because of what is in the memory behind the arguments, or because of
-/// what a file descriptor refers to: other threads can change both in between. Instead, make a copy,
-/// look at that and carry out the system call here.
+/// Do not decide whether to [proceed] based on the caller's memory or on what a file descriptor
+/// refers to: another thread can change either one between the check and the system call (TOCTOU).
+/// Instead, copy the arguments, validate the copy, and execute the system call in the supervisor.
 struct Listener {
     fd: libc::c_int
 }
 
 impl Listener {
-    /// Wait for the next system call.
+    /// Receive the next pending system call, blocking until there is one.
     ///
-    /// The file descriptor of the listener can be polled for it. There may be none after all
-    /// (`ENOENT`) if the process was killed in the meantime.
+    /// The listener's file descriptor can be polled for readability. Even then, this can fail with
+    /// `ENOENT` if the caller was killed in the meantime.
     fn receive(self: &Listener) -> Result<Notification> {
         let raw: libc::seccomp_notif = std::mem::zeroed();
         sandbox::check(libc::ioctl(self.fd, _NOTIF_RECV as libc::Ioctl, &raw))?;
@@ -273,33 +278,33 @@ impl Listener {
         })
     }
 
-    /// Whether the thread is still waiting for this system call.
+    /// Check whether the caller is still waiting for the result of this system call.
     fn is_waiting(self: &Listener, notification: &Notification) -> bool {
         libc::ioctl(self.fd, _NOTIF_ID_VALID as libc::Ioctl, &notification.id) == 0
     }
 
-    /// Have the system call return a value.
+    /// Complete the system call with a return value.
     ///
-    /// It is not an error if nobody waits for it any more.
+    /// Does nothing if the caller is no longer waiting.
     fn respond(self: &Listener, notification: &Notification, value: i64) {
         self._send(libc::seccomp_notif_resp { id: notification.id, val: value, error: 0, flags: 0 });
     }
 
-    /// Have the system call fail with an error code.
+    /// Complete the system call with an error code.
     fn fail(self: &Listener, notification: &Notification, errno: libc::c_int) {
         self._send(libc::seccomp_notif_resp { id: notification.id, val: 0, error: -errno, flags: 0 });
     }
 
-    /// Have the kernel carry out the system call after all, as if there was no listener.
+    /// Let the kernel execute the system call as if it had not been intercepted.
     ///
-    /// Only the numbers in [Notification] are certain to be what the kernel will see. See the
-    /// warning in [Listener].
+    /// Only the register values in [Notification] are guaranteed to be what the kernel will use.
+    /// See the TOCTOU warning in [Listener].
     fn proceed(self: &Listener, notification: &Notification) {
         self._send(libc::seccomp_notif_resp { id: notification.id, val: 0, error: 0, flags: 1 });
     }
 
-    /// Give the process a duplicate of a file descriptor of this one, and have the system call return
-    /// it.
+    /// Duplicate a file descriptor of the supervisor into the calling process, and complete the
+    /// system call with the number of the new descriptor.
     fn respond_with_fd(
         self: &Listener,
         notification: &Notification,
@@ -330,13 +335,14 @@ impl Listener {
     }
 }
 
-// (_IOWR and _IOW of '!', with the sizes of the structs)
+// ioctl request numbers: `_IOWR('!', 0, struct seccomp_notif)`, `_IOWR('!', 1, struct
+// seccomp_notif_resp)`, `_IOW('!', 2, __u64)`, and `_IOW('!', 3, struct seccomp_notif_addfd)`
 const _NOTIF_RECV: u64 = 0xc0502100;
 const _NOTIF_SEND: u64 = 0xc0182101;
 const _NOTIF_ID_VALID: u64 = 0x40082102;
 const _NOTIF_ADDFD: u64 = 0x40182103;
 
-/// Read memory of another process, all of `buf`.
+/// Fill `buf` from the memory of another process. Partial reads are treated as errors.
 fn read_memory(pid: libc::pid_t, address: u64, buf: &mut [u8]) -> Result<()> {
     if buf.len() == 0 {
         return Result::ok(());
@@ -350,7 +356,7 @@ fn read_memory(pid: libc::pid_t, address: u64, buf: &mut [u8]) -> Result<()> {
     Result::ok(())
 }
 
-/// Write memory of another process.
+/// Write `buf` to the memory of another process.
 fn write_memory(pid: libc::pid_t, address: u64, buf: &[u8]) -> Result<()> {
     if buf.len() == 0 {
         return Result::ok(());
@@ -364,14 +370,14 @@ fn write_memory(pid: libc::pid_t, address: u64, buf: &[u8]) -> Result<()> {
     Result::ok(())
 }
 
-/// A message with room for one file descriptor
+/// Control message buffer for a single file descriptor (`SCM_RIGHTS`)
 struct _FdMessage {
     header: libc::cmsghdr,
     fd: libc::c_int,
     _padding: libc::c_int,
 }
 
-/// Send a file descriptor to another process, over a UNIX domain socket.
+/// Send a file descriptor to another process over a UNIX domain socket.
 fn send_fd(socket: libc::c_int, fd: libc::c_int) -> Result<()> {
     let byte = 0u8;
     let iov = libc::iovec { iov_base: &byte as &mut void, iov_len: 1 };
@@ -385,7 +391,7 @@ fn send_fd(socket: libc::c_int, fd: libc::c_int) -> Result<()> {
     Result::ok(())
 }
 
-/// Receive a file descriptor from [send_fd].
+/// Receive a file descriptor that was sent with [send_fd].
 fn receive_fd(socket: libc::c_int) -> Result<libc::c_int> {
     let byte = 0u8;
     let iov = libc::iovec { iov_base: &byte as &mut void, iov_len: 1 };
@@ -424,7 +430,7 @@ mod tests {
             sandbox::no_new_privileges().unwrap();
             let filter = Filter::new(Action::allow());
             filter.rule(&[libc::SYS_getpgid], Action::errno(libc::ENOTTY));
-            // (An int with garbage in the upper half is the same.)
+            // `int` arguments match even if the upper half of the register contains garbage.
             filter.rule_if(libc::SYS_socket, &[int_is(0, libc::AF_INET as i64)], Action::errno(libc::ENOTDIR));
             filter.rule_if(libc::SYS_lseek, &[long_is(1, 0x123456789), int_is(2, 0)], Action::errno(libc::EXDEV));
             filter.rule_if(libc::SYS_dup3, &[int_has(2, 0xf0, 0x50)], Action::errno(libc::EDOM));

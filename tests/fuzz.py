@@ -1,9 +1,9 @@
-"""Send broken HTTP requests and WebSocket frames to a playground, and see that it stays up.
+"""Send malformed HTTP requests and WebSocket frames, and check that the server keeps responding.
 
     docker run --rm --network alumina-playground_outside -v ./tests:/tests:ro python:3-alpine \\
         python3 /tests/fuzz.py --url http://web:8080 [--seconds 40] [--seed 1]
 
-(Docker Desktop's forwarding of ports gives up before the server does, so not through localhost.)
+Run this inside the Compose network, because Docker Desktop's port forwarding fails under this load.
 """
 
 import argparse
@@ -58,7 +58,7 @@ def mutate(rng, data):
 
 
 def frame(rng, payload):
-    """A frame that is right most of the time."""
+    """Create a WebSocket frame, which is malformed in some cases."""
     first = rng.choice((0x81, 0x81, 0x82, 0x01, 0x00, 0x80, 0x88, 0x89, 0x8A, rng.randrange(256)))
     length = len(payload)
     claimed = rng.choice((length, length, length, 0, length + 1, 2**16, 2**31, 2**63 - 1, 2**64 - 1))
@@ -112,7 +112,7 @@ while ok and time.monotonic() < until:
             answer = s.recv(100)
             ok = answer.startswith(b"HTTP/1.1 200")
             if not ok:
-                print("the server says", answer)
+                print("unexpected response:", answer)
     except OSError as e:
         print(e)
         ok = False

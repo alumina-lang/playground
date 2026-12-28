@@ -34,7 +34,7 @@ export function decodeBase64(text: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 }
 
-/** Returns the link. */
+/** Create a share and return its URL. */
 export async function share(job: Job, result?: Result): Promise<string> {
   const body: Shared = { ...job };
   if (result?.compiled && result.signature) {

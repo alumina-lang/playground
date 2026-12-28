@@ -1,4 +1,4 @@
-/* The colors of code, which are those of the documentation */
+/* Syntax colors, matching the documentation site */
 
 :root {
   --code-keyword: #2267e9;
@@ -69,7 +69,8 @@
 .tok-meta { color: var(--code-comment); }
 .tok-punctuation, .tok-operator { color: var(--code-text); }
 
-/* What the compiler says that they are. (There can be a span of the other kind around it or in it.) */
+/* Colors for symbol kinds from the analyzer. These elements can contain or be contained in the
+   elements for token-based highlighting, so the rules cover both. */
 .name-module, .name-module *, .name-struct, .name-struct *, .name-enum, .name-enum *, .name-protocol, .name-protocol *,
 .name-type-alias, .name-type-alias *, .name-type-parameter, .name-type-parameter *, .name-builtin-type,
 .name-builtin-type * { color: var(--code-type); }
@@ -162,7 +163,7 @@
   background: var(--code-selection);
 }
 
-/* (The selection is drawn behind the lines.) */
+/* Translucent, because the selection is drawn behind the lines. */
 .cm-editor.cm-focused .cm-activeLine {
   background: color-mix(in srgb, var(--faint) 7%, transparent);
 }
@@ -257,7 +258,7 @@
   clip-path: polygon(18% 0, 50% 34%, 82% 0, 100% 18%, 66% 50%, 100% 82%, 82% 100%, 50% 66%, 18% 100%, 0 82%, 34% 50%, 0 18%);
 }
 
-/* -- Problems in the editor -- */
+/* -- Diagnostics -- */
 
 .cm-editor .cm-lintRange-error,
 .cm-editor .cm-lintRange-warning,
@@ -306,7 +307,7 @@
   text-decoration: none;
 }
 
-/* -- What appears next to code -- */
+/* -- Tooltips and completion -- */
 
 .cm-editor .cm-tooltip {
   border: 1px solid var(--line);
@@ -432,7 +433,7 @@
   padding: 0;
 }
 
-/* A letter for what it is */
+/* Letter that indicates the kind of a symbol */
 .kind {
   flex: none;
   display: grid;
@@ -464,7 +465,7 @@
 .kind-variable, .kind-parameter, .kind-field { --kind: var(--code-keyword); }
 .kind-keyword { --kind: var(--code-control); }
 
-/* -- Searching -- */
+/* -- Search panel -- */
 
 .cm-editor .cm-panels {
   color: var(--text);
@@ -500,7 +501,7 @@
   font-size: 18px;
 }
 
-/* -- Lines that belong together -- */
+/* -- Colors for matching source and listing lines -- */
 
 .tint-0 { --tint: #e0a030; }
 .tint-1 { --tint: #3f8fe0; }
@@ -520,7 +521,7 @@
 }
 
 @media (max-width: 899px) {
-  /* (With anything smaller, Safari zooms in.) */
+  /* Safari zooms in when focusing a field with a smaller font size. */
   #editor .cm-content {
     font-size: max(14px, 1em);
   }

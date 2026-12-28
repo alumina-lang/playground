@@ -1,4 +1,4 @@
-//! The files that make up the page, all of which are in memory
+//! Static files of the page, served from memory
 
 use std::collections::{HashMap, Vector};
 use std::string::{StringBuf, ends_with, starts_with, trim_suffix, trim_prefix};
@@ -10,26 +10,26 @@ use digest::sha256::Sha256;
 struct Asset {
     content_type: &[u8],
     contents: StringBuf,
-    /// The same, compressed at build time
+    /// Variants of the contents that were compressed at build time
     gzip: Option<StringBuf>,
     brotli: Option<StringBuf>,
     etag: StringBuf,
-    /// Its name has a hash of the contents in it, so it never changes.
+    /// Whether the file can be cached forever, because its name contains a hash of its contents
     immutable: bool,
 }
 
 struct Assets {
-    /// By path, such as `/index.html`
+    /// Files by URL path, e.g. `/index.html`
     _files: HashMap<StringBuf, Asset>,
 }
 
 impl Assets {
-    /// Load all files in a directory and below.
+    /// Load all files in a directory recursively.
     fn load(directory: &[u8]) -> std::io::Result<Assets> {
         let assets = Assets { _files: HashMap::new() };
         assets._load_directory(directory, "")?;
 
-        // Attach the compressed ones to the originals.
+        // Attach the compressed variants to the original files.
         let paths: Vector<StringBuf> = Vector::new();
         defer paths.free();
         for (path, _) in assets._files {
@@ -85,7 +85,7 @@ impl Assets {
         self._files.get_borrowed_ref(path)
     }
 
-    /// Respond with a file, if there is one with this path.
+    /// Respond with the file at a path. Returns false if it does not exist.
     fn respond(self: &Assets, path: &[u8], request: &Request, connection: &mut Connection) -> bool {
         let asset = self.get(path);
         if asset.is_none() {

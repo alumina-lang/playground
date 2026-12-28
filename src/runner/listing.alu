@@ -1,9 +1,9 @@
-//! Assembly and LLVM IR, as one would like to read it
+//! Filtering of assembly and LLVM IR listings
 //!
-//! What the compiler writes has all of the standard library that a program uses, and more
-//! directives than instructions. This keeps the program's own functions and the data that they refer
-//! to, gives everything the name that it has in the source code, and notes which line it is from
-//! (which takes the debug information, so it has to be compiled with `-g`).
+//! The compiler's output contains every standard library function that the program uses, and more
+//! directives than instructions. The filter keeps only the program's own functions and the data
+//! that they reference, demangles symbols, and determines the source line for each line of the
+//! listing. Source lines come from debug information, so programs must be compiled with `-g`.
 
 use std::cmp::stable_sort_by_key;
 use std::collections::{HashMap, HashSet, Vector};
@@ -13,13 +13,13 @@ use std::string::{
     starts_with, trim, trim_start, trim_end, trim_suffix
 };
 
-/// The module that the program is
+/// Module path prefix of the program's own symbols
 const MODULE: &[u8] = "main::";
 const FILE_NAME: &[u8] = "main.alu";
 
 struct Listing {
     text: StringBuf,
-    /// For each line of the text, the line in the source code that it is from, or 0
+    /// Source line number for each line of `text`, or 0 if there is none
     lines: Vector<u32>,
 }
 
@@ -37,7 +37,7 @@ impl Listing {
         self.lines.push(source_line);
     }
 
-    /// Add an empty line, unless it is the first one.
+    /// Add an empty line, unless the listing is empty.
     fn _separate(self: &mut Listing) {
         if self.lines.len() > 0 {
             self._add("", 0);
@@ -55,19 +55,19 @@ struct _Line {
     source_line: u32,
 }
 
-/// A function, or something else that has a name
+/// A function or data object, with its label and the lines that belong to it
 struct _Block {
     name: &[u8],
     is_function: bool,
     is_kept: bool,
-    /// Where it is in the program's source code, or 0
+    /// Source line of the definition, or 0 if it is not in the program's file
     source_line: u32,
     lines: Vector<_Line>,
 }
 
 struct _Blocks {
     blocks: Vector<_Block>,
-    /// By name
+    /// Indices of the data blocks, by symbol name
     data: HashMap<&[u8], usize>,
 }
 
@@ -93,10 +93,11 @@ impl _Blocks {
 
     fn add(self: &mut _Blocks, block: usize, text: &[u8], source_line: u32) {
         let block = &self.blocks[block];
-        // (The first instructions are the function's own, before anything that is inlined.)
+        // The first instructions are not inlined from elsewhere, so their location is that of the
+        // function itself.
         if block.source_line == 0 {
             block.source_line = source_line;
-            // What has `#[export]` has a plain name.
+            // `#[export]` functions are not mangled, so [_is_own] does not recognize them.
             if source_line != 0 && block.is_function && block.lines.len() == 1 && !block.name.starts_with("_ZN") {
                 block.is_kept = true;
             }
@@ -104,7 +105,8 @@ impl _Blocks {
         block.lines.push(_Line { text: text, source_line: source_line });
     }
 
-    /// Keep what is referred to in what is kept, and return all the names in that.
+    /// Mark all data that is transitively referenced by the kept blocks as kept. Returns all
+    /// symbols that the kept blocks reference.
     fn follow(self: &mut _Blocks) -> HashSet<&[u8]> {
         let seen: HashSet<&[u8]> = HashSet::new();
         let pending: Vector<usize> = Vector::new();
@@ -117,7 +119,7 @@ impl _Blocks {
         while pending.len() > 0 {
             let i = pending.pop().unwrap();
             for line in self.blocks[i].lines {
-                // (What defines a label does not refer to it.)
+                // Skip string contents and label definitions, which are not references.
                 if line.text.contains("\t.ascii") || line.text.contains("\t.asciz") || line.text.starts_with(".L") {
                     continue;
                 }
@@ -146,7 +148,7 @@ impl _Blocks {
     }
 }
 
-/// The names in a line, without the quotes that some have around them
+/// Iterator over the symbol names in a line, without surrounding quotes
 struct _Symbols {
     rest: &[u8],
 }
@@ -185,14 +187,14 @@ fn _is_symbol_char(c: u8) -> bool {
     is_alphanumeric(c) || c == '_' || c == '.' || c == '$'
 }
 
-/// Whether a function is one of the program itself
+/// Check whether a function is defined in the program itself.
 fn _is_own(name: &[u8]) -> bool {
     let demangled = StringBuf::new();
     defer demangled.free();
     _demangle(name, &demangled) && demangled[..].starts_with(MODULE)
 }
 
-/// `_ZN4main3fooE` is `main::foo`.
+/// Demangle a symbol, e.g. `_ZN4main3fooE` to `main::foo`. Returns false if it is not mangled.
 fn _demangle(name: &[u8], out: &mut StringBuf) -> bool {
     if !name.starts_with("_ZN") {
         return false;
@@ -215,7 +217,7 @@ fn _demangle(name: &[u8], out: &mut StringBuf) -> bool {
         out.extend_from_slice(rest[digits..digits + len]);
         rest = rest[digits + len..];
     }
-    // (LLVM adds a suffix to parts of functions.)
+    // Keep the suffixes that LLVM adds to split or cloned functions, such as `.cold`.
     if rest.len() > 1 {
         out.extend_from_slice(rest[1..]);
     }
@@ -246,8 +248,7 @@ fn _write_demangled(out: &mut StringBuf, line: &[u8]) {
 fn _finish(blocks: &mut _Blocks, listing: &mut Listing) {
     let used = blocks.follow();
     defer used.free();
-    // The functions first, in the order of the source code and then those from elsewhere, and then the
-    // data.
+    // Order: the program's functions by source line, then functions from elsewhere, then data.
     blocks.blocks[..].stable_sort_by_key(|block: &_Block| -> u32 {
         if block.source_line == 0 { u32::max_value() } else { block.source_line }
     });
@@ -260,7 +261,7 @@ fn _finish(blocks: &mut _Blocks, listing: &mut Listing) {
                 listing._separate();
             }
             for line in block.lines {
-                // Labels that nothing jumps to
+                // Omit unreferenced labels.
                 if line.text.starts_with(".L") && line.text.ends_with(":") && is_function
                     && !used.contains(&(line.text[..line.text.len() - 1] as &[u8])) {
                     continue;
@@ -271,7 +272,8 @@ fn _finish(blocks: &mut _Blocks, listing: &mut Listing) {
     }
 }
 
-/// Assembly as LLVM writes it for ELF targets. With `everything`, also the library's functions.
+/// Filter assembly in the format that LLVM generates for ELF targets. If `everything` is set,
+/// library functions are included.
 fn assembly(text: &[u8], everything: bool) -> Listing {
     let blocks = _Blocks::new();
     defer blocks.free();
@@ -280,7 +282,8 @@ fn assembly(text: &[u8], everything: bool) -> Listing {
     let block: Option<usize> = Option::none();
     let is_code = true;
     let is_debug_info = false;
-    // The number of the program's file, and the line of the current instruction
+    // Number of the program's file in `.file` directives, and source line of the current
+    // instruction
     let file: &[u8] = "";
     let source_line = 0u32;
 
@@ -310,14 +313,14 @@ fn assembly(text: &[u8], everything: bool) -> Listing {
                     is_debug_info = operands.starts_with(".debug") || operands.starts_with("\".debug");
                 }
                 ".file" => {
-                    // .file 1 "directory" "main.alu"
+                    // `.file 1 "directory" "main.alu"`
                     let number = operands.split_once(" ");
                     if number.is_some() && operands[0] != '"' && operands.ends_with("\"main.alu\"") {
                         file = number.unwrap().0;
                     }
                 }
                 ".loc" => {
-                    // .loc 1 30 0 is_stmt 0
+                    // `.loc 1 30 0 is_stmt 0`: file number, line, column
                     let parts = split(operands, " ");
                     let number = parts.next().unwrap_or("");
                     let line_number = parse_integer::<u32>(parts.next().unwrap_or(""), 10).unwrap_or(0);
@@ -339,7 +342,7 @@ fn assembly(text: &[u8], everything: bool) -> Listing {
 
         if line[0] != '\t' && line[0] != ' ' {
             let end = line.rfind(":");
-            // (A comment can follow.)
+            // The label may be followed by a comment.
             let label = line[..end.unwrap_or(line.len())];
             if label.starts_with(".Ltmp") || label.starts_with(".Lfunc_") || label.starts_with(".Lpcsect") {
                 continue;
@@ -366,18 +369,18 @@ fn assembly(text: &[u8], everything: bool) -> Listing {
 
 // -- LLVM IR --
 
-/// What is of interest in a line of the metadata, e.g.
-/// `!101 = distinct !DILocation(line: 1694, column: 57, scope: !102, inlinedAt: !114)`
+/// The relevant fields of a debug metadata node, e.g. `!101 = distinct !DILocation(line: 1694,
+/// column: 57, scope: !102, inlinedAt: !114)`
 struct _Metadata {
     line: u32,
     scope: u32,
     inlined_at: u32,
     file: u32,
-    /// Whether it is the program's file
+    /// Whether this is the `DIFile` node of the program's file
     is_own_file: bool,
 }
 
-/// The number after `name`, or 0
+/// Parse the number that follows `name`, or return 0 if there is none.
 fn _number_after(text: &[u8], name: &[u8]) -> u32 {
     let start = text.find(name);
     if start.is_none() {
@@ -408,8 +411,8 @@ fn _read_metadata(text: &[u8]) -> HashMap<u32, _Metadata> {
     result
 }
 
-/// The line that an instruction is from. If it is from a function of the library that was inlined,
-/// this is where that was called.
+/// Find the source line of an instruction. For code inlined from the library, this is the line of
+/// the call in the program.
 fn _source_line(metadata: &HashMap<u32, _Metadata>, location: u32) -> u32 {
     for _depth in 0..100 {
         let found = metadata.get(&location);
@@ -427,7 +430,7 @@ fn _source_line(metadata: &HashMap<u32, _Metadata>, location: u32) -> u32 {
     0
 }
 
-/// LLVM IR, like [assembly]
+/// Filter LLVM IR in the same way as [assembly].
 fn llvm_ir(text: &[u8], everything: bool) -> Listing {
     let metadata = _read_metadata(text);
     defer metadata.free();
@@ -474,10 +477,11 @@ fn llvm_ir(text: &[u8], everything: bool) -> Listing {
     listing
 }
 
-/// An instruction without `, !dbg !12` and other references to the metadata, and to attributes
+/// Remove metadata attachments (e.g. `, !dbg !12`) and attribute group references from an
+/// instruction.
 fn _without_attachments(line: &[u8]) -> &[u8] {
     if line.starts_with("define ") {
-        // (`Listing::_add` puts the `{` back.)
+        // The caller adds the opening brace again.
         for part in [" !dbg !", " #"] {
             line = line[..line.rfind(part).unwrap_or(line.len())];
         }
@@ -492,7 +496,7 @@ fn _without_attachments(line: &[u8]) -> &[u8] {
             line = line[..at.unwrap()];
         }
     }
-    // `call void @f() #7`
+    // Attribute group reference, e.g. `call void @f() #7`
     let at = line.rfind(" #");
     if at.is_some() && line[at.unwrap() + 2..].iter().all(|c: u8| -> bool { is_digit(c) }) {
         line = line[..at.unwrap()];

@@ -1,13 +1,13 @@
 use std::fmt::debug;
 
-/// Any function that takes a number and returns one
+/// Accepts any function or closure with this signature.
 fn apply_twice<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 {
     f(f(x))
 }
 
 fn main() {
-    // What a closure captures is listed: `=` takes a copy, and `&` refers to
-    // the variable itself.
+    // Captures are listed explicitly: `=` captures by value, and `&` captures
+    // by reference.
     let step = 10;
     let calls = 0;
     let add = |=step, &calls, x: i32| -> i32 {
@@ -16,7 +16,7 @@ fn main() {
     };
     println!("{} after {} calls", apply_twice(add, 1), calls);
 
-    // Iterators do nothing until something asks for the values.
+    // Iterators are lazy. Nothing is computed until the values are requested.
     let squares = (1..)
         .map(|x: i32| -> i32 { x * x })
         .filter(|x: i32| -> bool { x % 2 == 1 })
@@ -28,13 +28,13 @@ fn main() {
     let total = squares.iter().reduce(0, |a: i32, b: i32| -> i32 { a + b });
     println!("their sum: {}", total);
 
-    // Two at once
+    // Iterate over two sequences at the same time.
     let planets = ["Mercury", "Venus", "Earth", "Mars"];
     for (i, name) in (1..).zip(&planets.iter()) {
         println!("{}. {}", i, name);
     }
 
-    // A function without captures is also a plain pointer, like in C.
+    // Functions without captures can be converted to plain function pointers.
     let table: [(&[u8], fn(f64, f64) -> f64); 3] = [
         ("+", |a: f64, b: f64| -> f64 { a + b }),
         ("*", |a: f64, b: f64| -> f64 { a * b }),

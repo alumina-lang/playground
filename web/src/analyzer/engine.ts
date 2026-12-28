@@ -4,7 +4,7 @@ import {
   KINDS, type Analysis, type Call, type Completion, type Definition, type Hover, type Range, type SourceFile,
 } from "./types";
 
-/** What `src/analyzer/mod.alu` exports */
+/** Exports of `src/analyzer/mod.alu` */
 interface Exports {
   memory: WebAssembly.Memory;
   _initialize(): void;
@@ -31,16 +31,19 @@ interface RawAnalysis {
 const PAGE = 65536;
 
 /**
- * The compiler's front end, as WebAssembly
+ * The compiler frontend, running as WebAssembly
  *
- * There is no undo in a compiler. So its memory is saved once the standard library is loaded, and
- * put back before each program, which takes about a millisecond. That is also what makes it no
- * problem if a program (or a bug) crashes it.
+ * The frontend cannot discard an analysis. Instead, the engine takes a snapshot of the module's
+ * memory after loading the standard library, and restores it before each analysis, which takes
+ * about a millisecond. This also makes it possible to recover from a crash.
  */
 export class Engine {
   private exports!: Exports;
   private snapshot!: Uint8Array<ArrayBuffer>;
-  /** What the current state of the memory is about, e.g. `analyze` and a text */
+  /**
+   * Identifies the analysis that the module's memory currently contains (operation and source
+   * code), so that follow-up requests can reuse it
+   */
   private state = "";
   private readonly files = new Map<string, string>();
 
@@ -63,7 +66,10 @@ export class Engine {
     this.exports = (await WebAssembly.instantiate(this.module, this.imports())).exports as unknown as Exports;
   }
 
-  /** The front end does no I/O, but what it is linked with could. */
+  /**
+   * The frontend does not perform any I/O, but the WASI libc it is linked with imports these
+   * functions.
+   */
   private imports(): WebAssembly.Imports {
     const functions: Record<string, (...args: number[]) => number> = {
       fd_write: (_fd, vectors, count, written) => {
@@ -87,10 +93,10 @@ export class Engine {
         return 0;
       },
       environ_get: () => 0,
-      // (There are no directories.)
+      // `EBADF`: there are no preopened directories.
       fd_prestat_get: () => 8,
       proc_exit: () => {
-        throw new Error("the analyzer has given up");
+        throw new Error("the analyzer exited unexpectedly");
       },
     };
     const notSupported = 52;
@@ -118,7 +124,10 @@ export class Engine {
     memory.fill(0, this.snapshot.length);
   }
 
-  /** Do something for which the compiler has to have seen a program. */
+  /**
+   * Run `prepare` on a clean snapshot, or `ask` if the memory already contains the analysis
+   * identified by `state`.
+   */
   private async run<T>(state: string, prepare: () => T, ask?: () => T): Promise<T> {
     try {
       if (ask && this.state === state) return ask();
@@ -128,7 +137,8 @@ export class Engine {
       this.state = state;
       return ask ? ask() : result;
     } catch (error) {
-      // Nothing can be relied on after that, not even its stack pointer.
+      // After a trap, the instance is unusable. Restoring its memory is not enough, because the
+      // stack pointer is a global variable. Create a new instance instead.
       this.state = "";
       await this.instantiate();
       const missing = this.snapshot.length - this.exports.memory.buffer.byteLength;
@@ -227,7 +237,7 @@ export class Engine {
     return raw.map((completion) => ({ ...completion, kind: KINDS[completion.kind] }));
   }
 
-  /** The documentation of one of the completions at some place */
+  /** Get the documentation of a completion that was returned for this position. */
   documentation(source: string, at: number, place: [number, number, number]): Promise<string> {
     const text = new Text(source);
     return this.run<string>(

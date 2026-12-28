@@ -1,12 +1,12 @@
-//! Two pixels per character, with the upper half of the block in one color and
-//! the lower half in another.
+//! Renders two pixels per character by using different foreground and
+//! background colors for the upper half block (▀).
 
 use std::io::{BufferedWriter, Error, StdioStream};
 use std::fmt::write;
 
 const MAX: i32 = 200;
 
-/// The number of steps until it escapes, smoothed out
+/// Number of iterations until the point escapes, smoothed to avoid color bands
 fn escape(cx: f64, cy: f64) -> f64 {
     let (x, y) = (0.0f64, 0.0f64);
     for i in 0..MAX {
@@ -31,7 +31,7 @@ fn color(steps: f64) -> (i32, i32, i32) {
 }
 
 fn main() -> Result<(), Error> {
-    // As large as the terminal is
+    // Use the full size of the terminal.
     let size: libc::winsize;
     let (columns, rows) = (80, 24);
     if libc::ioctl(1, libc::TIOCGWINSZ, &size) == 0 && size.ws_col > 0 {
@@ -42,7 +42,7 @@ fn main() -> Result<(), Error> {
     let writer = BufferedWriter::new(&StdioStream::stdout(), 65536);
     defer writer.free();
 
-    // All of it has to fit, whatever the shape of the terminal is.
+    // Choose the scale so that the whole set is visible at any aspect ratio.
     let (scale, scale_y) = (3.2 / columns as f64, 1.3 / rows as f64);
     if scale_y > scale {
         scale = scale_y;

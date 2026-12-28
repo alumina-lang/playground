@@ -25,7 +25,7 @@ impl World {
 
     fn neighbors(self: &World, x: usize, y: usize) -> i32 {
         let count = 0;
-        // The edges are connected.
+        // The grid wraps around at the edges.
         for dy in [HEIGHT - 1, 0, 1] {
             for dx in [WIDTH - 1, 0, 1] {
                 if (dx != 0 || dy != 0) && self.cells[(y + dy) % HEIGHT][(x + dx) % WIDTH] {
@@ -51,7 +51,7 @@ impl World {
     }
 
     fn draw(self: &World, out: &mut StringBuf) {
-        // Two rows of cells in one line of text
+        // Each character represents two rows of cells.
         for y in (0usize..HEIGHT).step_by(2) {
             for x in 0usize..WIDTH {
                 out.extend_from_slice(switch (self.cells[y][x] as i32) * 2 + self.cells[y + 1][x] as i32 {

@@ -1,4 +1,4 @@
-//! A spinning donut, after Andy Sloane's donut.c. Stop it when you are dizzy.
+//! A spinning torus in the terminal, based on donut.c by Andy Sloane
 
 use std::thread::sleep;
 use std::time::Duration;
@@ -12,18 +12,18 @@ struct Screen {
     depths: [f32; 968],
 }
 
-/// Draws it, turned by `a` around one axis and by `b` around another
+/// Render the torus, rotated by `a` and `b` around two axes.
 fn draw(screen: &mut Screen, a: f32, b: f32) {
     screen.pixels[..].fill(' ');
     screen.depths[..].fill(0.0);
 
     let (sin_a, cos_a, sin_b, cos_b) = (a.sin(), a.cos(), b.sin(), b.cos());
 
-    // Around the hole...
+    // Angle around the center of the torus
     let theta = 0.0f32;
     while theta < 6.283 {
         let (sin_t, cos_t) = (theta.sin(), theta.cos());
-        // ...and around the dough
+        // Angle around the cross-section of the tube
         let phi = 0.0f32;
         while phi < 6.283 {
             let (sin_p, cos_p) = (phi.sin(), phi.cos());
@@ -35,7 +35,8 @@ fn draw(screen: &mut Screen, a: f32, b: f32) {
             let x = (WIDTH as f32 / 2.0 + 26.0 * depth * (cos_t * ring * cos_b - t * sin_b)) as i32;
             let y = (HEIGHT as f32 / 2.0 + 13.0 * depth * (cos_t * ring * sin_b + t * cos_b)) as i32;
 
-            // How much it faces the light
+            // Luminance: the dot product of the surface normal and the light
+            // direction
             let light = (sin_p * sin_a - sin_t * cos_p * cos_a) * cos_b
                 - sin_t * cos_p * sin_a
                 - sin_p * cos_a
@@ -59,7 +60,7 @@ fn main() {
     let screen: Screen;
     let (a, b) = (1.0f32, 1.0f32);
 
-    print!("\x1b[2J\x1b[?25l"); // clear the screen, and hide the cursor
+    print!("\x1b[2J\x1b[?25l"); // Clear the screen and hide the cursor.
     loop {
         screen.draw(a, b);
 

@@ -1,7 +1,7 @@
 import type { Text } from "./offsets";
 import type { Diagnostic, Range, Related } from "./types";
 
-/** As `aluminac --diagnostics json` has them */
+/** Diagnostic in the format of `aluminac --diagnostics json` */
 export interface RawDiagnostic {
   level: Related["level"];
   message: string;
@@ -33,7 +33,10 @@ function relatedOf(raw: RawDiagnostic, text: Text): Related {
   };
 }
 
-/** `/usr/local/share/alumina/std/io/mod.alu` is `std/io/mod.alu`. */
+/**
+ * Shorten the path of a library file, e.g. `/usr/local/share/alumina/std/io/mod.alu` to
+ * `std/io/mod.alu`.
+ */
 function libraryPath(path: string): string {
   return path.replace(/^.*?\/(?=(?:std|libc)\/)/, "");
 }
@@ -41,7 +44,7 @@ function libraryPath(path: string): string {
 export function readDiagnostic(raw: RawDiagnostic, text: Text): Diagnostic {
   const related = (raw.related ?? []).map((other) => relatedOf(other, text));
   const own = relatedOf(raw, text);
-  // What goes wrong in the library is shown where the program has led to it.
+  // Show errors in library code at the location in the program that caused them.
   if (!own.range) {
     const cause = related.find((other) => other.range);
     if (cause) own.range = cause.range;
@@ -56,7 +59,10 @@ export function readDiagnostic(raw: RawDiagnostic, text: Text): Diagnostic {
   return { ...own, line, column, lint: raw.lint, related };
 }
 
-/** What the compiler has printed: a diagnostic per line, and maybe messages of the linker */
+/**
+ * Parse the compiler's output, which contains one JSON diagnostic per line and possibly plain-text
+ * messages from the linker.
+ */
 export function readCompilerOutput(output: string, text: Text): { diagnostics: Diagnostic[]; other: string } {
   const diagnostics: Diagnostic[] = [];
   const other: string[] = [];
@@ -66,7 +72,7 @@ export function readCompilerOutput(output: string, text: Text): { diagnostics: D
         diagnostics.push(readDiagnostic(JSON.parse(line) as RawDiagnostic, text));
         continue;
       } catch {
-        // (Cut off, as there was too much of it.)
+        // The line may be incomplete if the output was truncated.
       }
     }
     other.push(line);

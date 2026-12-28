@@ -36,19 +36,19 @@ type View = "code" | "output" | "asm" | "llvm-ir";
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
 const isWide = matchMedia("(min-width: 900px)");
-/** Whether there is no place for the button that chooses how it is compiled */
+/** Whether the screen is too narrow for the build profile button */
 const isNarrow = matchMedia("(max-width: 559px)");
 
-// -- What there is on the page --
+// -- Page state --
 
 let config: Config | undefined;
 let view: View = "code";
-/** The one of the results that is shown next to the program */
+/** Result view that is currently selected */
 let resultView: Exclude<View, "code"> = "output";
 let connection: Connection | undefined;
 let lastResult: Result | undefined;
 let analysis: Analysis | undefined;
-/** What was last chosen for this program, which the button does again */
+/** Last action chosen for this program, which the run button repeats */
 let preferred: "run" | "test" = "run";
 
 const progress = find("progress");
@@ -133,7 +133,8 @@ function showStatus(): void {
   const line = editor.state.doc.lineAt(head);
   find("status-position").textContent = `${line.number}:${head - line.from + 1}`;
 
-  // What is wrong in this line. (There is no pointer to hover with on a phone.)
+  // Show the first diagnostic of the current line in the status bar, because touch devices do not
+  // support hovering.
   const here = analysis?.diagnostics.find(({ range }) => range && range.from <= line.to && range.from >= line.from);
   statusMessage.hidden = !here;
   if (here) {
@@ -191,7 +192,7 @@ statusProblems.onclick = () => {
 // -- Running --
 
 function defaultAction(): "run" | "test" {
-  // (Until it is analyzed, there is no telling.)
+  // Without an analysis, it is not known whether the program has a `main` function or tests.
   if (!analysis) return preferred;
   const { symbols } = analysis;
   const hasMain = symbols.some(({ name, depth, kind }) => name === "main" && depth === 0 && kind === "function");
@@ -209,7 +210,10 @@ function showProfile(): void {
   find("profile").textContent = PROFILES.find(({ id }) => id === settings.profile)!.name;
 }
 
-/** Like a shell does it, but only with quotes */
+/**
+ * Split a command line into arguments. Supports quotes and escapes like a shell, but no
+ * expansions.
+ */
 function splitArguments(text: string): string[] {
   return [...text.matchAll(/(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))/g)]
     .map(([, double, single, plain]) => double?.replace(/\\(.)/g, "$1") ?? single ?? plain);
@@ -246,7 +250,7 @@ function start(action: Action, test?: string): void {
     onQueue: (position) => (progress.textContent = position > 1 ? `Queued (${position} ahead)…` : "Waiting for a runner…"),
     onStage: (stage) => {
       progress.textContent = stage === "compile" ? "Compiling…" : "Running…";
-      // (On a phone, the keyboard would cover what the program has to say.)
+      // Do not focus the terminal on phones, where the on-screen keyboard would cover the output.
       if (stage === "run" && isWide.matches) output.terminal.focus();
     },
     onCompiled: (outcome) => {
@@ -455,7 +459,7 @@ find("share").onclick = () => {
 async function openShare(id: string): Promise<void> {
   const shared = await getShare(id);
   setText(editor, shared.source);
-  // (This is not a change of the reader's.)
+  // Do not save this as the user's own change.
   save.cancel();
   history.replaceState(null, "", `/s/${id}`);
   preferred = shared.action === "test" ? "test" : "run";
@@ -472,7 +476,7 @@ async function openShare(id: string): Promise<void> {
 
 const quote = (argument: string) => (/^[^\s"'\\]+$/.test(argument) ? argument : `"${argument.replace(/["\\]/g, "\\$&")}"`);
 
-// -- Everything else --
+// -- Menu, shortcuts, and startup --
 
 find("more").onclick = () => showMenu(find("more"), [
   { name: "Theme" },
@@ -557,7 +561,7 @@ async function openFirst(): Promise<void> {
   const parameters = new URLSearchParams(location.search);
   const code = parameters.get("q") ?? parameters.get("code");
   const example = findExample(parameters.get("example") ?? "");
-  // (The playground before this one had links with ?code=.)
+  // Links from the previous version of the playground use `?code=`.
   const id = /^\/s\/(\w+)$/.exec(location.pathname)?.[1] ?? /^[0-9a-f]{16}$/.exec(parameters.get("code") ?? "")?.[0];
   if (id) {
     try {

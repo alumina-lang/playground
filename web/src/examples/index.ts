@@ -4,7 +4,7 @@ export interface Example {
   id: string;
   name: string;
   detail: string;
-  /** What it is best looked at with, if not by running it */
+  /** Action and build profile to select when the example is opened */
   action?: Action;
   profile?: Profile;
 }

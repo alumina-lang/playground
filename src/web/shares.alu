@@ -1,7 +1,7 @@
-//! Programs that somebody has a link to
+//! Storage for shared programs
 //!
-//! A share is a JSON document that never changes. Its name is part of the hash of its contents, so
-//! there is no need to count, to ask whether a name is taken, or to know who made it.
+//! A share is an immutable JSON document. Its ID is derived from a hash of its contents, so sharing
+//! the same program twice results in the same link, and IDs do not have to be allocated.
 
 use std::string::StringBuf;
 use std::fmt::format;
@@ -13,19 +13,19 @@ use digest::sha256::Sha256;
 
 const ID_LENGTH: usize = 12;
 
-/// Where shares are kept
+/// Storage backend for shares
 struct Store {
-    /// A directory, for development. If it is empty, it is the bucket.
+    /// Directory for storing shares during development. If empty, the bucket is used.
     _directory: &[u8],
     _bucket: s3::Bucket,
-    /// What all names in the bucket start with
+    /// Prefix of all object keys in the bucket
     _prefix: &[u8],
-    /// The same for what the playground before this one has left there
+    /// Prefix of the shares that were created by the previous version of the playground
     _old_prefix: &[u8],
 }
 
 impl Store {
-    /// The one that is set up in the environment, or none
+    /// Create a store from environment variables. Returns `none` if no storage is configured.
     fn from_environment() -> Option<Store> {
         let bucket = s3::Bucket {
             endpoint: config::string("PLAYGROUND_S3_ENDPOINT", "https://s3.amazonaws.com"),
@@ -46,7 +46,7 @@ impl Store {
         })
     }
 
-    /// Keep a document. Returns its ID, or none if that did not work.
+    /// Store a document. Returns its ID, or `none` if storing it failed.
     fn put(self: &Store, document: &[u8]) -> Option<StringBuf> {
         let id = share_id(document);
         let result = if self._directory.len() > 0 {
@@ -68,7 +68,9 @@ impl Store {
         Option::some(id)
     }
 
-    /// The document with an ID (see [is_id]). None if there is none, an error if nobody knows.
+    /// Get a document by its ID, which must be valid (see [is_id]).
+    ///
+    /// Returns `none` if it does not exist, and an error if the storage is not available.
     fn get(self: &Store, id: &[u8]) -> std::result::Result<Option<StringBuf>, ()> {
         assert!(is_id(id));
         if self._directory.len() > 0 {
@@ -108,7 +110,8 @@ impl Store {
     }
 }
 
-/// The name of a document: 70 bits of its hash, without characters that look alike
+/// Compute the ID of a document: 70 bits of its hash in base 58, which excludes characters that
+/// look alike.
 fn share_id(document: &[u8]) -> StringBuf {
     let alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
     let hash = Sha256::hash(document);
@@ -129,14 +132,14 @@ fn is_id(text: &[u8]) -> bool {
         || is_old_id(text)
 }
 
-/// Whether this is an ID from the playground before this one. Links to it still work.
+/// Check whether this is an ID from the previous version of the playground. Those links still work.
 fn is_old_id(text: &[u8]) -> bool {
     text.len() == 16 && text.iter().all(|c: u8| -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') })
 }
 
-/// Make a document out of what the playground before this one has stored.
+/// Convert a share from the previous version of the playground to the current format.
 ///
-/// It has let anybody store any output with a program, so that is left out.
+/// Its output is dropped, because the previous version did not verify it.
 fn convert_old(document: &[u8]) -> Option<StringBuf> {
     let old = JsonValue::parse(document).get()?;
     defer old.free();

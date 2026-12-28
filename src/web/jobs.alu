@@ -1,7 +1,8 @@
-//! What can be asked of a runner
+//! Validation and signing of jobs
 //!
-//! This is what anybody can send, and what a share has. All of it is checked here, so that whatever
-//! else is in a request does not get any further.
+//! Jobs come from untrusted clients, both in requests to run a program and in shares. They are
+//! reduced to a canonical form with validated fields, so that nothing else in a request is passed
+//! on.
 
 use std::string::StringBuf;
 use std::fmt::format;
@@ -14,9 +15,9 @@ const MAX_SOURCE: usize = 128 * 1024;
 const MAX_ARGS: usize = 32;
 const MAX_ARG_LENGTH: usize = 1024;
 
-/// The parts of a job that decide what comes out of it, as JSON
+/// Validate a job and reduce it to the fields that affect its result.
 ///
-/// None if something about it is wrong. To be freed by the caller.
+/// Returns `none` if a field is invalid. The result must be freed by the caller.
 fn canonical(request: &JsonValue) -> Option<JsonValue> {
     let source = string_field(request, "source", "");
     let action = string_field(request, "action", "run");
@@ -54,14 +55,14 @@ fn _is_one_of(text: &[u8], options: &[&[u8]]) -> bool {
     options.iter().any(|=text, option: &[u8]| -> bool { option == text })
 }
 
-/// What a run has resulted in, and that it was really so
+/// The result of a run, which can be stored with a share
 ///
-/// Whoever shares a program can also share what it did. The server does not remember that, but it
-/// has signed it, so nobody can make something up.
+/// The server does not keep results after a run. Instead, it signs them, so that it can verify
+/// results that are sent back with a share. This prevents sharing forged output.
 struct Transcript {
-    /// The event that has what the compiler said
+    /// JSON of the `compiled` event, which contains the compiler's diagnostics
     compiled: StringBuf,
-    /// The event that has how the program ended
+    /// JSON of the `exited` event, which contains the program's exit status
     exited: StringBuf,
     output: StringBuf,
 }
@@ -71,10 +72,11 @@ impl Transcript {
         Transcript { compiled: StringBuf::new(), exited: StringBuf::new(), output: StringBuf::new() }
     }
 
-    /// The signature of this and of the job that it belongs to, to be freed by the caller
+    /// Compute the signature of the transcript and the job that produced it. The result must be
+    /// freed by the caller.
     fn sign(self: &Transcript, job: &JsonValue, secret: &[u8]) -> StringBuf {
         let hash = Sha256::new();
-        // (The order of what is in a JSON object can be different each time.)
+        // The field order of a JSON object is not deterministic, so hash each field separately.
         let args = format!("{}", runner::field(job, "args").unwrap()).unwrap();
         defer args.free();
         for part in [
@@ -82,7 +84,8 @@ impl Transcript {
             if bool_field(job, "debug", true) { "debug" as &[u8] } else { "" as &[u8] }, args[..],
             self.compiled[..], self.exited[..], self.output[..]
         ] {
-            // With the length, no two different transcripts look the same.
+            // Prefix each part with its length, so that different transcripts cannot produce the
+            // same input.
             let len = part.len() as u64;
             hash.update(std::mem::slice::from_raw(&len as &u8, 8));
             hash.update(part);

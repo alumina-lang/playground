@@ -1,4 +1,4 @@
-# Forgets everything when it is started again.
+# S3 server for testing. Its data is lost when the pod restarts.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

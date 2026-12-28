@@ -1,17 +1,17 @@
-//! What browsers talk to: the page itself, running programs, and sharing them
+//! Web server: static page, API for running programs, and share storage
 //!
-//! This part never touches a program other than as text. It has the credentials for the storage of
-//! shares, which is why it is not the part that runs anything.
+//! This server holds the storage credentials and the signing key, so it only treats programs as
+//! text. Compiling and running them is left to the runners.
 //!
-//! | | |
+//! | Endpoint | Description |
 //! |-|-|
-//! | `GET /`, `GET /s/<id>` | the page |
-//! | `GET /api/run` | run a program, over WebSocket (see [session]) |
-//! | `POST /api/run` | run a program without interaction, for scripts |
-//! | `POST /api/shares` | make a link |
-//! | `GET /api/shares/<id>` | what is behind a link |
-//! | `GET /api/config` | what this playground can do |
-//! | `GET /healthz` | whether the server is alive |
+//! | `GET /`, `GET /s/<id>` | The page |
+//! | `GET /api/run` | Run a program interactively over WebSocket (see [session]) |
+//! | `POST /api/run` | Run a program non-interactively, for scripts |
+//! | `POST /api/shares` | Create a share |
+//! | `GET /api/shares/<id>` | Get a share |
+//! | `GET /api/config` | Configuration for the page |
+//! | `GET /healthz` | Health check |
 
 use std::string::{StringBuf, starts_with, ends_with, split, trim, trim_prefix, rsplit_once, split_once};
 use std::fmt::format;
@@ -31,7 +31,7 @@ use runner::{string_field, field};
 
 const JSON: &[u8] = "application/json";
 
-/// The longest output that is kept with a share, in bytes
+/// Maximum size of the output that is stored with a share, in bytes
 const MAX_SHARED_OUTPUT: usize = 256 * 1024;
 
 const CONTENT_SECURITY_POLICY: &[u8] = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -43,14 +43,13 @@ struct Web {
     run_limiter: Limiter,
     share_limiter: Limiter,
     slots: Slots,
-    /// Signs what programs have done
+    /// Key for signing transcripts (see [jobs::Transcript])
     secret: &[u8],
-    /// How many proxies there are in front of this server, each of which has added the address that
-    /// it was contacted from to `X-Forwarded-For`
+    /// Number of trusted reverse proxies in front of this server that append to `X-Forwarded-For`
     proxies: usize,
 }
 
-/// The entry point of `playground web`
+/// Entry point of the `web` binary
 fn serve() {
     libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     curl::init();
@@ -88,7 +87,7 @@ fn serve() {
         web.handle(request, connection);
     });
 
-    // Let the programs that are running come to an end.
+    // Wait for active runs to finish.
     println!("web: stopping");
     let started = Instant::now();
     while web.slots.any_taken() && started.elapsed().total_secs() < 25.0 {
@@ -98,7 +97,7 @@ fn serve() {
 
 static _listener: libc::c_int = -1;
 
-/// End [http::server::serve] when the process is asked to end.
+/// Shut down gracefully on `SIGTERM` and `SIGINT`, by making [http::server::serve] return.
 fn _stop_on_signal(listener: libc::c_int) {
     _listener = listener;
     let handler: fn(libc::c_int) = _on_signal;
@@ -115,7 +114,8 @@ fn _secret() -> &[u8] {
     if secret.len() > 0 {
         return secret;
     }
-    // Good enough for a single server: results cannot be shared any more after a restart.
+    // If no secret is configured, generate a random one. This only works with a single replica, and
+    // results from before a restart can no longer be shared.
     let bytes: [u8; 32];
     assert_eq!(libc::getentropy(&bytes[0] as &mut void, 32), 0);
     let text = digest::hex(&bytes);
@@ -152,7 +152,7 @@ impl Web {
         } else {
             connection.set_header("Content-Security-Policy", CONTENT_SECURITY_POLICY);
             connection.set_header("Cross-Origin-Opener-Policy", "same-origin");
-            // Whether there is a share is for the page to find out.
+            // Serve the page for any share ID. The page itself handles shares that do not exist.
             let is_page = request.path == "/" || request.path.starts_with("/s/");
             if !self.assets.respond(if is_page { "/index.html" } else { request.path }, request, connection) {
                 connection.respond(404, "text/plain; charset=utf-8", "Not found.");
@@ -160,14 +160,17 @@ impl Web {
         }
     }
 
-    /// Who is asking. To be freed by the caller.
+    /// Get the key by which the client is limited (see [client_key]). The result must be freed by
+    /// the caller.
     fn _client(self: &Web, request: &Request, connection: &Connection) -> StringBuf {
         client_key(forwarded_address(
             request.header("x-forwarded-for").unwrap_or(""), connection.peer[..], self.proxies
         ))
     }
 
-    /// Whether somebody can run something now. If so, [slots] has to get one back.
+    /// Check the limits for a client and reserve a slot, which must be released after the run.
+    ///
+    /// Returns an error message if a limit is exceeded.
     fn _admit(self: &mut Web, client: &[u8]) -> Option<&[u8]> {
         if !self.run_limiter.take(client) {
             return Option::some("Rate limit exceeded. Please wait a moment and try again.");
@@ -179,7 +182,8 @@ impl Web {
     }
 
     fn _run_interactive(self: &mut Web, request: &Request, connection: &mut Connection) {
-        // Other sites cannot use their visitors to run things here.
+        // Reject WebSocket connections from other sites, which could otherwise use their visitors'
+        // rate limits to run programs.
         let origin = request.header("origin");
         if origin.is_some() {
             let (_, host) = origin.unwrap().split_once("://").unwrap_or(("" as &[u8], "" as &[u8]));
@@ -348,9 +352,10 @@ impl Web {
     }
 }
 
-/// The document that is stored for a share, always the same one for the same contents
+/// Create the JSON document that is stored for a share. The same contents always result in the same
+/// document.
 ///
-/// The error says what is wrong with the request.
+/// Returns an error message if the request is invalid.
 fn share_document(
     job: &JsonValue,
     result: Option<&JsonValue>,
@@ -392,7 +397,8 @@ fn share_document(
     Result::ok(document)
 }
 
-/// Add a field to an object that is not complete yet, also if it is missing or not a string.
+/// Append a string field to an incomplete JSON object. If the field is missing in `object` or not a
+/// string, it is written as an empty string.
 fn _write_string_field(document: &mut StringBuf, object: &JsonValue, name: &[u8]) {
     use std::fmt::write;
 
@@ -402,9 +408,10 @@ fn _write_string_field(document: &mut StringBuf, object: &JsonValue, name: &[u8]
     let _ = write!(document, "{}\"{}\":{}", separator, name, &value);
 }
 
-/// The address of a client, given how many proxies are to be believed.
+/// Determine the IP address of a client behind the given number of trusted proxies.
 ///
-/// Each one appends the address that it sees, so whatever is further to the left could be made up.
+/// Each proxy appends the address that it received the request from. Any entries further to the
+/// left are sent by the client and cannot be trusted.
 fn forwarded_address(forwarded: &[u8], peer: &[u8], proxies: usize) -> &[u8] {
     let address = peer;
     for _ in 0usize..proxies {
@@ -419,7 +426,8 @@ fn forwarded_address(forwarded: &[u8], peer: &[u8], proxies: usize) -> &[u8] {
 }
 
 fn _parse_body(request: &Request, connection: &mut Connection) -> Option<JsonValue> {
-    // (Other sites cannot send this type without asking first, which is never allowed.)
+    // Browsers require a CORS preflight for this content type, which the server never approves, so
+    // other sites cannot send valid requests.
     if !request.header_has("content-type", JSON) {
         _respond_error(connection, 415, "Content-Type must be application/json.");
         return Option::none();
@@ -447,7 +455,7 @@ fn _respond_error(connection: &mut Connection, status: i32, message: &[u8]) {
     _respond_json(connection, status, object!(("error", message)));
 }
 
-/// What is known about a run afterwards: nothing about who, and nothing about the program.
+/// Log a run without identifying the client or the program.
 fn _log(job: &JsonValue, is_done: bool, is_abandoned: bool, started: &Instant) {
     println!(
         "web: {} -O{}, {} bytes: {} after {} ms",
@@ -486,7 +494,7 @@ mod tests {
         );
         assert!(share_document(&job, Option::some(&result as &JsonValue), "secret").is_ok());
         assert!(share_document(&job, Option::some(&result as &JsonValue), "other").is_err());
-        // (What is empty can also be missing.)
+        // Fields that are empty may also be omitted.
         result = object!(("compiled", 1), ("output", "aGk="), ("signature", signature[..] as &[u8]));
         document = share_document(&job, Option::some(&result as &JsonValue), "secret").unwrap();
         assert!(document[..].ends_with(",\"result\":{\"compiled\":\"\",\"exited\":\"\",\"output\":\"aGk=\"}}"));

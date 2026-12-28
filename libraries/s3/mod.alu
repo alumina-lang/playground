@@ -1,6 +1,6 @@
 #![docs(no_index)]
 
-//! A client for S3, and for the many other services that have the same API
+//! Client for Amazon S3 and S3-compatible storage services
 //!
 //! ```rust,ignore
 //! let bucket = s3::Bucket {
@@ -20,11 +20,12 @@ use std::fmt::{format, write};
 use digest::hex;
 use digest::sha256::{Sha256, hmac};
 
-/// A bucket, and what it takes to use it
+/// An S3 bucket and the credentials to access it
 ///
-/// Its name is in the path of URLs (and not in the host name), which works everywhere.
+/// Requests use path-style URLs (`https://endpoint/bucket/key`), which all S3-compatible services
+/// support.
 struct Bucket {
-    /// `https://` and the host, without a path
+    /// Scheme and host, without a path
     endpoint: &[u8],
     region: &[u8],
     name: &[u8],
@@ -32,11 +33,11 @@ struct Bucket {
     secret_key: &[u8],
 }
 
-/// Why a request did not work out
+/// A failed request
 struct Error {
-    /// The status code of the response, or 0 if there was none
+    /// HTTP status code of the response, or 0 if no response was received
     status: i32,
-    /// What the server or libcurl said, to be freed by the caller
+    /// Error message from the server or libcurl
     message: StringBuf,
 }
 
@@ -55,7 +56,7 @@ impl Error {
 type Result<T> = std::result::Result<T, Error>;
 
 impl Bucket {
-    /// Get an object, or none if there is no such one. To be freed by the caller.
+    /// Get an object, or `none` if it does not exist. The result must be freed by the caller.
     fn get(self: &Bucket, key: &[u8]) -> Result<Option<StringBuf>> {
         let response = self._send("GET", key, "", "")?;
         if response.status == 404 {
@@ -68,7 +69,7 @@ impl Bucket {
         Result::ok(Option::some(response.body))
     }
 
-    /// Put an object, whether or not there is one of that name.
+    /// Create or overwrite an object.
     fn put(self: &Bucket, key: &[u8], content_type: &[u8], contents: &[u8]) -> Result<()> {
         let response = self._send("PUT", key, content_type, contents)?;
         if response.status != 200 {
@@ -114,9 +115,9 @@ impl Bucket {
         })
     }
 
-    /// The signature of a request (AWS Signature Version 4)
+    /// Compute the `Authorization` header for a request (AWS Signature Version 4).
     ///
-    /// `time` is from [timestamp].
+    /// `time` must be in the format returned by [timestamp].
     fn authorization(
         self: &Bucket,
         method: &[u8],
@@ -161,7 +162,7 @@ fn _unexpected<T>(response: curl::Response) -> Result<T> {
     Result::err(Error { status: response.status, message: response.body })
 }
 
-/// Percent-encode all but the characters that are always left alone.
+/// Percent-encode an object key. Slashes are not encoded.
 fn encode_path(key: &[u8], out: &mut StringBuf) {
     for c in key {
         if std::string::is_alphanumeric(c) || c == '-' || c == '_' || c == '.' || c == '~' || c == '/' {
@@ -175,7 +176,7 @@ fn encode_path(key: &[u8], out: &mut StringBuf) {
     }
 }
 
-/// A time in seconds since 1970, as `20130524T000000Z`
+/// Format a Unix timestamp in the ISO 8601 basic format, e.g. `20130524T000000Z`.
 fn timestamp(unix_time: i64) -> [u8; 16] {
     let time: libc::time_t = unix_time as libc::time_t;
     let tm: libc::tm = std::mem::zeroed();
@@ -204,7 +205,7 @@ mod tests {
 
     #[test]
     fn test_authorization() {
-        // Checked against botocore's S3SigV4Auth, see tests/sigv4.py.
+        // Expected value generated with botocore's `S3SigV4Auth`: see tests/sigv4.py.
         let bucket = Bucket {
             endpoint: "http://localhost:9000",
             region: "us-east-1",

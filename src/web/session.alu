@@ -1,4 +1,4 @@
-//! One run of a program: between whoever asked for it and the runner that does it
+//! Relays a single run between a client and a runner
 
 use std::string::{StringBuf, contains};
 use std::time::Instant;
@@ -12,25 +12,28 @@ use web::jobs::Transcript;
 use web::runners::Runners;
 use runner::{string_field, number_field};
 
-/// How long somebody waits for a runner at most, in seconds
+/// Maximum time to wait for an idle runner, in seconds
 const MAX_WAIT: f64 = 60.0;
-/// The runners have limits of their own, which are lower. This is for one that is stuck.
+/// Maximum duration of a run, in seconds. The runners enforce lower limits themselves, so this only
+/// applies if a runner hangs.
 const MAX_SECONDS: f64 = 260.0;
-/// How much waits to be sent to a slow client before the runner has to wait too
+/// Stop reading from the runner while more than this many bytes are waiting to be sent to the
+/// client.
 const MAX_PENDING: usize = 1 << 20;
 
-/// What there is to say to whoever wants a program to run
+/// The client's side of a run
 ///
-/// With a WebSocket, that is said right away. Without one, there is only [transcript] in the end.
+/// With a WebSocket, events are sent to the client immediately. Without one, the result is
+/// available in [transcript] once the run is finished.
 struct Session {
     socket: Option<WebSocket>,
     transcript: Transcript,
-    /// The last event with something that was asked for, such as assembly
+    /// Last event with requested compiler output, i.e. assembly or LLVM IR
     artifact: StringBuf,
-    /// Why it did not work out, if it did not
+    /// Error message if the run failed, or an empty string
     error: &[u8],
     _runner: StringBuf,
-    /// What was typed before there was a runner, as it will be sent to it
+    /// Encoded messages that the client sent before a runner was available
     _early: StringBuf,
 }
 
@@ -46,12 +49,12 @@ impl Session {
         }
     }
 
-    /// Whether nobody is there any more
+    /// Check whether the client has disconnected.
     fn is_abandoned(self: &Session) -> bool {
         self.socket.is_some() && self.socket._inner.closed
     }
 
-    /// Wait for the first message, which says what to do.
+    /// Wait for the client's first message, which contains the job.
     fn receive_job(self: &mut Session) -> Option<JsonValue> {
         let socket = &self.socket._inner;
         let started = Instant::now();
@@ -79,9 +82,10 @@ impl Session {
         self.tell(object!(("type", "error"), ("message", message)));
     }
 
-    /// Wait for a runner, and have it do the job. `stdin` is the input if nobody can type any.
+    /// Wait for a runner and run a job on it. `stdin` is the program's input if there is no
+    /// WebSocket.
     ///
-    /// Returns whether it was done. If not, [error] says why.
+    /// Returns whether the run was completed. If not, [error] contains the reason.
     fn run(self: &mut Session, runners: &mut Runners, job: &JsonValue, request: &JsonValue, stdin: &[u8]) -> bool {
         let channel = self._wait_for_runner(runners);
         if channel.is_none() {
@@ -90,7 +94,7 @@ impl Session {
         let channel = channel.unwrap();
         defer channel.free();
 
-        // The size of the terminal is not a part of the job, but the runner has to know.
+        // Add the terminal size, which is not part of the canonical job.
         let job_text = format!("{}", job).unwrap();
         defer job_text.free();
         let text = format!(
@@ -101,7 +105,7 @@ impl Session {
         text.free();
 
         if self.socket.is_some() {
-            // (What came together with the job is here already, so `poll` would not tell.)
+            // Process messages that arrived together with the job, which `poll` would not report.
             self._take_messages(&self._early);
         }
         channel.send_encoded(self._early[..]);
@@ -109,7 +113,7 @@ impl Session {
             if stdin.len() > 0 {
                 channel.send(Kind::Data, stdin);
             }
-            // (Control-D, which is the end of the input in a terminal)
+            // Ctrl-D, which signals the end of input in a terminal
             channel.send(Kind::Data, "\x04");
         }
         self._relay(&channel)
@@ -134,7 +138,7 @@ impl Session {
                     return channel;
                 }
             }
-            // Nobody has to know if it takes no time.
+            // Only report the queue position if the wait is noticeable.
             if position + 1 != told && started.elapsed().total_secs() > 0.3 {
                 told = position + 1;
                 self.tell(object!(("type", "queued"), ("position", told as i32)));
@@ -154,7 +158,7 @@ impl Session {
         Option::none()
     }
 
-    /// Pass on everything in both directions, until the runner is done.
+    /// Relay messages in both directions until the runner is done.
     fn _relay(self: &mut Session, channel: &mut Channel) -> bool {
         let started = Instant::now();
         let last_ping = Instant::now();
@@ -215,7 +219,7 @@ impl Session {
                     messages.free();
                 }
                 if socket.closed {
-                    // The runner stops when the connection is closed.
+                    // Closing the connection to the runner stops the run.
                     return false;
                 }
                 if last_ping.elapsed().total_secs() > 20.0 {
@@ -231,7 +235,7 @@ impl Session {
         is_done
     }
 
-    /// Take what was received, and append it as it is to be sent to a runner.
+    /// Encode all received messages for the runner and append them to `out`.
     fn _take_messages(self: &mut Session, out: &mut StringBuf) {
         loop {
             let message = self.socket._inner.next();
@@ -247,7 +251,7 @@ impl Session {
         }
     }
 
-    /// Handle a message from the runner. Returns whether it is one that could be the last.
+    /// Process a message from the runner. Returns whether the run may be finished after it.
     fn _pass_on(self: &mut Session, message: &wire::Message) -> bool {
         if message.kind == Kind::Data {
             self.transcript.output.extend_from_slice(message.payload);

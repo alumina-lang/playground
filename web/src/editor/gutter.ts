@@ -3,10 +3,10 @@ import { GutterMarker, gutter, type EditorView } from "@codemirror/view";
 import type { Symbol } from "../analyzer/types";
 import { element } from "../ui/dom";
 
-/** Something that can be run on its own: the program, or one of its tests */
+/** A function with a run button in the gutter: `main` or a test */
 export interface Runnable {
   at: number;
-  /** The path of the test, or none for `main` */
+  /** Path of the test, or undefined for `main` */
   test?: string;
   result?: boolean;
 }

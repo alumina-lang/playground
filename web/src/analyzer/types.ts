@@ -1,4 +1,4 @@
-/** What a name can stand for, in the order of `TargetKind` in `aluminac::analysis` */
+/** Symbol kinds, in the same order as `TargetKind` in `aluminac::analysis` */
 export const KINDS = [
   "module", "struct", "enum", "enum-variant", "protocol", "type-alias", "type-parameter", "builtin-type",
   "function", "method", "macro", "macro-parameter", "static", "const", "variable", "parameter", "field",
@@ -14,14 +14,14 @@ export interface Range {
 export interface Related {
   level: "error" | "warning" | "note" | "hint";
   message: string;
-  /** Where it is in the program, if it is there */
+  /** Range in the program, if the location is in the program */
   range?: Range;
-  /** Where it is otherwise */
+  /** Description of the location if it is outside of the program */
   place?: string;
 }
 
 export interface Diagnostic extends Related {
-  /** From 1, or 0 if it is not in the program */
+  /** Line number starting at 1, or 0 if the location is outside of the program */
   line: number;
   column: number;
   lint?: string;
@@ -51,7 +51,7 @@ export interface Analysis {
   tokens: Token[];
   symbols: Symbol[];
   hints: Hint[];
-  /** Where to add a `use` */
+  /** Offset at which to insert `use` declarations */
   importAt: number;
 }
 
@@ -63,7 +63,7 @@ export interface Hover extends Range {
 }
 
 export interface Definition extends Range {
-  /** Of the standard library, or none if it is in the program */
+  /** Path of the file in the standard library, or undefined if the definition is in the program */
   file?: string;
 }
 
@@ -71,9 +71,12 @@ export interface Completion {
   name: string;
   kind: Kind;
   code: string;
-  /** 0 for members and local variables, and more the further away it is declared */
+  /**
+   * Sort key: 0 for members and local variables, and higher for symbols that are declared further
+   * away
+   */
   distance: number;
-  /** The path that has to be imported */
+  /** Path to import when the completion is accepted, or an empty string */
   import: string;
   place: [number, number, number];
 }
@@ -89,7 +92,7 @@ export interface SourceFile {
   text: string;
 }
 
-/** What can be asked of the worker. All positions are in UTF-16 code units, as in the editor. */
+/** Requests that the worker supports. All positions are UTF-16 offsets, as in the editor. */
 export interface Methods {
   start(): void;
   analyze(text: string): Analysis;

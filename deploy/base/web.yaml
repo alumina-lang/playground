@@ -1,4 +1,4 @@
-# The server that browsers talk to. It keeps nothing itself, and never runs or compiles a program.
+# Web server. It is stateless and does not compile or run any programs.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -33,7 +33,7 @@ spec:
           env:
             - {name: PLAYGROUND_RUNNER_HOST, value: runner}
           envFrom:
-            # The settings, and the secrets (see deploy/example)
+            # Configuration and secrets (see deploy/example)
             - configMapRef: {name: web, optional: true}
             - secretRef: {name: web, optional: true}
           securityContext:

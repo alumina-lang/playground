@@ -6,7 +6,7 @@ use std::string::split;
 const TEXT: &[u8] = "how much wood would a woodchuck chuck if a woodchuck could chuck wood";
 
 fn main() {
-    // How often is each word in it?
+    // Count how often each word occurs.
     let counts: HashMap<&[u8], i32> = HashMap::new();
     defer counts.free();
 
@@ -14,8 +14,8 @@ fn main() {
         *counts.get_or_insert(word, 0) += 1;
     }
 
-    // Maps are in no particular order, so sort: the most frequent first, then
-    // by the alphabet.
+    // The iteration order of a hash map is unspecified, so sort by descending
+    // count, then alphabetically.
     let words: Vector<(&[u8], i32)> = counts.iter().to_vector();
     defer words.free();
 
@@ -27,7 +27,7 @@ fn main() {
         println!("{} {} {}", word.pad_with(10, ' '), "█".repeat(count as usize * 4), count);
     }
 
-    // The sieve of Eratosthenes, with a set
+    // Sieve of Eratosthenes using a hash set
     let composite: HashSet<i32> = HashSet::new();
     defer composite.free();
     let primes: Vector<i32> = Vector::new();

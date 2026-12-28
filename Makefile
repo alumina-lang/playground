@@ -1,4 +1,4 @@
-# Everything here is run in the toolchain container: see scripts/dev.sh and compose.yaml.
+# All targets are meant to be run in the toolchain container: see scripts/dev.sh and compose.yaml.
 
 BUILD ?= build
 ALUMINA ?= alumina
@@ -6,7 +6,7 @@ ALUMINAC ?= $(BUILD)/alumina/release/aluminac
 FLAGS ?= -O2
 export ALUMINA_SYSROOT ?= $(ALUMINA)/sysroot
 
-# A file is a module with the path of the file, and `mod.alu` the one of its directory.
+# Generate `module=file` arguments from file paths. `mod.alu` is the module of its directory.
 modules = $(foreach f,$(shell find $(1) -name '*.alu'),$(subst /,::,$(patsubst %::mod,%,$(patsubst %/mod,%,$(patsubst $(2)/%.alu,%,$(f)))))=$(f))
 
 LIBRARIES = $(call modules,libraries,libraries) $(call modules,$(ALUMINA)/libraries/json,$(ALUMINA)/libraries)
@@ -16,14 +16,14 @@ SOURCES = $(shell find src libraries $(ALUMINA)/libraries/json $(ALUMINA)/sysroo
 .PHONY: all test page-assets
 all: $(BUILD)/playground-web $(BUILD)/playground-runner page-assets
 
-# What the page is built with (see web/)
+# Build artifacts that the page needs (see web/)
 page-assets: $(BUILD)/web/analyzer.wasm $(BUILD)/web/sysroot.bin $(BUILD)/web/version.txt
 
 $(BUILD)/web/version.txt: scripts/versions.env $(ALUMINAC)
 	@mkdir -p $(@D)
 	. ./scripts/versions.env && echo "$$($(ALUMINAC) --version | head -n 1) ($$(echo $$ALUMINA_COMMIT | head -c 8))" > $@
 
-# (Only this one talks to anything outside.)
+# Only the web server needs libcurl, for S3.
 $(BUILD)/playground-web: LINK = --link-args -lcurl
 
 $(BUILD)/playground-%: src/bin/%.alu $(SOURCES)
@@ -35,11 +35,11 @@ $(BUILD)/tests: $(SOURCES)
 test: $(BUILD)/tests
 	$(BUILD)/tests
 
-# What the page runs: the front end of the compiler as WebAssembly, and the standard library
+# Analyzer for the page: the compiler frontend as WebAssembly, and the packed standard library
 WASI_SDK ?= /opt/wasi-sdk
 TREE_SITTER ?= /opt/tree-sitter
 WASM_CC = $(WASI_SDK)/bin/clang --target=wasm32-wasip1 -O2
-# (A file name can have a `-`, but the name of a module has `_` instead.)
+# Replace `-` with `_` in module names, because it is only valid in file names.
 module_names = $(foreach m,$(1),$(subst -,_,$(firstword $(subst =, ,$(m))))=$(lastword $(subst =, ,$(m))))
 COMPILER_MODULES = $(call module_names,$(call modules,$(ALUMINA)/libraries/tree_sitter $(ALUMINA)/libraries/aluminac-common,$(ALUMINA)/libraries) \
 	$(filter-out aluminac::main=% aluminac::codegen=% aluminac::codegen::%,$(call modules,$(ALUMINA)/src/aluminac,$(ALUMINA)/src)))

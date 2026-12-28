@@ -1,4 +1,4 @@
-//! The server that browsers talk to (see [web])
+//! Entry point of the `web` binary, which serves the page and the HTTP API (see [web])
 
 fn main() {
     web::serve();

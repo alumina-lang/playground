@@ -1,8 +1,8 @@
 #![docs(no_index)]
 
-//! Hash functions, and encodings for what comes out of them
+//! Hash functions and binary-to-text encodings
 //!
-//! All hash functions are used the same way:
+//! All hash functions have the same interface:
 //!
 //! ```
 //! use digest::sha256::Sha256;
@@ -17,12 +17,12 @@
 //! assert_eq!(text[..8] as &[u8], "ba7816bf");
 //! ```
 //!
-//! [sha1] is only here for protocols that need it, such as WebSocket. It is not safe for anything
-//! else.
+//! [sha1] is only provided for protocols that require it, such as WebSocket. It must not be used
+//! where collision resistance matters.
 
 use std::string::StringBuf;
 
-/// The bytes as hexadecimal digits
+/// Encode bytes as lowercase hexadecimal digits. The result must be freed by the caller.
 fn hex(bytes: &[u8]) -> StringBuf {
     let digits = "0123456789abcdef";
     let result = StringBuf::with_capacity(bytes.len() * 2);
@@ -33,7 +33,8 @@ fn hex(bytes: &[u8]) -> StringBuf {
     result
 }
 
-/// Whether two slices are the same, in a time that does not tell how much of them is.
+/// Compare two slices in constant time, so that the duration does not reveal the position of the
+/// first difference. The lengths are not treated as secret.
 fn equals_constant_time(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -45,15 +46,15 @@ fn equals_constant_time(a: &[u8], b: &[u8]) -> bool {
     difference == 0
 }
 
-/// A block-wise hash function
+/// Shared implementation of Merkle–Damgård hash functions with 64-byte blocks
 ///
-/// The implementation has the state and [compress]. This has the rest of it: Merkle–Damgård with
-/// blocks of 64 bytes, and the length in bits at the end (big endian).
+/// Implementers provide the state and [compress]. This protocol provides buffering and padding,
+/// with the message length in bits appended as a big-endian integer.
 protocol BlockHash<Self> {
-    /// Mix a block of 64 bytes into the state.
+    /// Update the state with a 64-byte block.
     fn compress(self: &mut Self, block: &[u8]);
 
-    /// Add bytes to what is hashed.
+    /// Add bytes to the message.
     fn update(self: &mut Self, bytes: &[u8]) {
         self._len += bytes.len() as u64;
 

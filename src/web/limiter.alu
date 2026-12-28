@@ -1,4 +1,4 @@
-//! How often somebody can do something
+//! Per-client rate and concurrency limits
 
 use std::collections::HashMap;
 use std::string::{StringBuf, split, contains};
@@ -10,9 +10,11 @@ struct _Bucket {
     updated: Instant,
 }
 
-/// Everybody has a bucket of tokens that is refilled slowly, and each action takes one of them.
+/// Token bucket rate limiter
+///
+/// Each client has a bucket that is refilled at a constant rate. Each action takes one token.
 struct Limiter {
-    /// The size of a bucket
+    /// Capacity of a bucket, i.e. how many actions are possible at once
     burst: f64,
     per_second: f64,
     _lock: Mutex,
@@ -24,7 +26,7 @@ impl Limiter {
         Limiter { burst: burst, per_second: per_minute / 60.0, _lock: Mutex::new(), _buckets: HashMap::new() }
     }
 
-    /// Take a token of `who`. Returns false if there is none.
+    /// Take a token from a client's bucket. Returns false if it is empty.
     fn take(self: &mut Limiter, who: &[u8]) -> bool {
         self._lock.lock();
         defer self._lock.unlock();
@@ -57,7 +59,8 @@ impl Limiter {
         if tokens > self.burst { self.burst } else { tokens }
     }
 
-    /// A full bucket is the same as none.
+    /// Remove full buckets to save memory. This has no effect on the limits, because new clients
+    /// start with a full bucket.
     fn _forget_full(self: &mut Limiter, now: &Instant) {
         let rest: HashMap<StringBuf, _Bucket> = HashMap::new();
         for (who, bucket) in self._buckets {
@@ -70,7 +73,7 @@ impl Limiter {
     }
 }
 
-/// How many things somebody can do at the same time
+/// Limits the number of concurrent actions per client
 struct Slots {
     max: i32,
     _lock: Mutex,
@@ -82,7 +85,7 @@ impl Slots {
         Slots { max: max, _lock: Mutex::new(), _used: HashMap::new() }
     }
 
-    /// Returns whether there was a free one. If so, it has to be given back.
+    /// Reserve a slot. If this returns true, the slot must be released again.
     fn take(self: &mut Slots, who: &[u8]) -> bool {
         self._lock.lock();
         defer self._lock.unlock();
@@ -117,17 +120,17 @@ impl Slots {
     }
 }
 
-/// What stands for a client: its IPv4 address, or the network of its IPv6 address, as anybody has
-/// lots of those.
+/// Get the key by which a client is limited: its IPv4 address, or the /64 prefix of its IPv6
+/// address, because a single client usually controls a whole /64.
 ///
-/// To be freed by the caller.
+/// The result must be freed by the caller.
 fn client_key(address: &[u8]) -> StringBuf {
     if !address.contains(":") {
         return StringBuf::from_slice(address);
     }
     let key = StringBuf::new();
     for (i, part) in address.split(":").enumerate() {
-        // (With `::` this early, it is an address without much in it.)
+        // A `::` before the fourth group means that the rest of the prefix is zero.
         if i == 4 || (i > 0 && part.len() == 0) {
             break;
         }

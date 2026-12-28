@@ -2,7 +2,7 @@ import { highlightCode } from "@lezer/highlight";
 import { element } from "../ui/dom";
 import { alumina, highlightStyle } from "./language";
 
-/** Code with its colors, but without an editor */
+/** Render highlighted code without creating an editor. */
 export function renderCode(code: string, parent: HTMLElement): void {
   highlightCode(
     code,
@@ -13,7 +13,7 @@ export function renderCode(code: string, parent: HTMLElement): void {
   );
 }
 
-/** What is in a line: code, links and emphasis */
+/** Render inline Markdown: code, links, and emphasis. */
 export function renderInline(text: string, parent: HTMLElement): void {
   const pattern = /`([^`]+)`|\[([^\]]+)\](?:\((https?:\/\/[^)\s]+)\))?|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*/g;
   let end = 0;
@@ -31,7 +31,7 @@ export function renderInline(text: string, parent: HTMLElement): void {
   parent.append(text.slice(end));
 }
 
-/** As much Markdown as there is in the documentation of the standard library */
+/** Render the subset of Markdown that the standard library's documentation uses. */
 export function renderMarkdown(text: string): HTMLElement {
   const result = element("div", { class: "markdown" });
   const lines = text.split("\n");
@@ -56,7 +56,7 @@ export function renderMarkdown(text: string): HTMLElement {
       finish();
       const code: string[] = [];
       while (++i < lines.length && !lines[i].startsWith("```")) {
-        // (Lines that are there only for the example to compile)
+        // Omit hidden lines (`# ...`), which are only needed to compile the example as a test.
         if (!/^#(?: |$)/.test(lines[i])) code.push(lines[i]);
       }
       const target = element("pre");

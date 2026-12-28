@@ -1,10 +1,10 @@
-//! SHA-1, for protocols that need it
+//! SHA-1, for protocols that require it
 //!
-//! It is possible to find two messages with the same hash. Use [digest::sha256] if there is a choice.
+//! SHA-1 is not collision-resistant. Use [digest::sha256] unless a protocol requires SHA-1.
 
 use digest::BlockHash;
 
-/// A SHA-1 hash that is being calculated
+/// Incremental SHA-1 hash state
 struct Sha1 {
     _state: [u32; 5],
     _buffer: [u8; 64],
@@ -19,7 +19,7 @@ impl Sha1 {
         hash
     }
 
-    /// The hash of a slice
+    /// Hash a slice in one call.
     fn hash(bytes: &[u8]) -> [u8; 20] {
         let hash = Sha1::new();
         hash.update(bytes);
@@ -60,7 +60,7 @@ impl Sha1 {
         }
     }
 
-    /// The hash. Nothing can be added after this.
+    /// Return the digest. The state must not be used afterwards.
     fn finish(self: &mut Sha1) -> [u8; 20] {
         self._pad();
         let result: [u8; 20] = std::mem::zeroed();

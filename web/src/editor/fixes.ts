@@ -11,7 +11,7 @@ export interface Fix {
   changes: Change[];
 }
 
-/** Find a word in a part of the text. */
+/** Find a whole word in a range of the text. Returns -1 if it is not found. */
 function findWord(text: string, word: string, from: number, to: number): number {
   for (let at = text.indexOf(word, from); at >= 0 && at + word.length <= to; at = text.indexOf(word, at + 1)) {
     if (!/\w/.test(text[at - 1] ?? "") && !/\w/.test(text[at + word.length] ?? "")) return at;
@@ -19,7 +19,7 @@ function findWord(text: string, word: string, from: number, to: number): number 
   return -1;
 }
 
-/** What can be done about a diagnostic, from what the compiler says about it */
+/** Derive quick fixes from a diagnostic and its hints. */
 export function findFixes(text: string, diagnostic: Diagnostic, importAt: number): Fix[] {
   const { range, message, lint, related } = diagnostic;
   if (!range) return [];
@@ -56,7 +56,7 @@ export function findFixes(text: string, diagnostic: Diagnostic, importAt: number
     const start = text.lastIndexOf("\n", range.from - 1) + 1;
     const end = text.indexOf("\n", range.to);
     const line = text.slice(start, end < 0 ? text.length : end);
-    // (In a list, there may be others that are used.)
+    // Only remove simple imports. A list (`use a::{b, c}`) may contain other names that are used.
     if (/^\s*use [^{}]*;\s*$/.test(line)) {
       fixes.push({ name: "Remove unused import", changes: [{ from: start, to: end < 0 ? text.length : end + 1, insert: "" }] });
     }

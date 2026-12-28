@@ -1,14 +1,14 @@
-//! All processes in the container but the runner, and what they use
+//! Enumerating and killing the processes of a job, and measuring their resource usage
 //!
-//! The runner is the first process in a container of its own, so all others are there because of
-//! the program that is running. There is nothing that a program could do to hide one of its own.
+//! The runner is PID 1 in its own container, so every other process in the container belongs to the
+//! current job. Programs cannot create PID namespaces and therefore cannot hide processes.
 
 use std::collections::Vector;
 use std::fs::{File, Path, read_directory};
 use std::string::{StringBuf, split, trim, starts_with, rfind_char};
 use std::option::try;
 
-/// Append the process IDs of all processes but this one.
+/// Append the IDs of all processes except the runner itself.
 fn list(pids: &mut Vector<libc::pid_t>) {
     let entries = read_directory(Path::new("/proc"));
     if entries.is_err() {
@@ -29,11 +29,12 @@ fn list(pids: &mut Vector<libc::pid_t>) {
     }
 }
 
-/// Kill all processes but this one, and wait until they are gone.
+/// Kill all processes except the runner, and wait until they have exited.
 ///
-/// Returns the wait status of one of them, if it is among them.
+/// Returns the wait status of `child` if it was still running.
 fn kill_all(child: libc::pid_t) -> Option<libc::c_int> {
-    // Nothing that this process is not the parent of (or becomes, being the first one) can exist.
+    // As PID 1, the runner becomes the parent of all orphaned processes, so `waitpid` covers every
+    // process in the container.
     assert_eq!(libc::getpid(), 1);
     let child_status: Option<libc::c_int> = Option::none();
     loop {
@@ -50,24 +51,24 @@ fn kill_all(child: libc::pid_t) -> Option<libc::c_int> {
     child_status
 }
 
-/// What the container uses, as counted by the kernel
+/// Resource usage of the container
 struct Usage {
-    /// Memory in bytes, without files that are only cached
+    /// Memory in bytes, including tmpfs but excluding the page cache of other files
     memory: u64,
-    /// Processor time in microseconds
+    /// CPU time in microseconds
     cpu_micros: u64,
-    /// Processes and threads
+    /// Number of processes and threads
     tasks: u64,
 }
 
 impl Usage {
-    /// What is used now. This includes the runner itself.
+    /// Measure the current usage, including the runner itself.
     fn now() -> Usage {
         let cgroup = Usage::from_cgroup();
         if cgroup.is_some() { cgroup.unwrap() } else { Usage::from_processes() }
     }
 
-    /// What was used since then.
+    /// Compute the difference to an earlier measurement.
     fn since(self: &Usage, start: &Usage) -> Usage {
         Usage {
             memory: self.memory.saturating_sub(start.memory),
@@ -76,7 +77,7 @@ impl Usage {
         }
     }
 
-    /// From the container's control group (version 2), if it can be seen
+    /// Read the usage from the container's cgroup (version 2), if it is accessible.
     fn from_cgroup() -> Option<Usage> {
         let current = read_number("/sys/fs/cgroup/memory.current")?;
         let tasks = read_number("/sys/fs/cgroup/pids.current")?;
@@ -90,7 +91,7 @@ impl Usage {
         })
     }
 
-    /// The sum of all processes. Those that have ended are not in it.
+    /// Sum up the usage of all running processes. This does not include processes that have exited.
     fn from_processes() -> Usage {
         let usage = Usage { memory: 0, cpu_micros: 0, tasks: 0 };
         let pids: Vector<libc::pid_t> = Vector::new();
@@ -113,8 +114,8 @@ impl Usage {
         let buf: [u8; 1024];
         let stat = read_file(path[..], &buf)?;
 
-        // The name of the process, in parentheses, can have anything in it. Fields are counted from
-        // the state, which is the third one, on.
+        // The process name is in parentheses and can contain any character, so parse the fields
+        // after the last closing parenthesis, starting with the state (field 3).
         let start = stat.rfind_char(')')? + 2;
         let usage = Usage { memory: 0, cpu_micros: 0, tasks: 0 };
         for (i, field) in stat[start..].split(" ").enumerate() {
@@ -149,7 +150,7 @@ fn read_number(path: &[u8]) -> Option<u64> {
     u64::parse(read_file(path, &buf)?.trim())
 }
 
-/// The number after `name` in a file with one name and number per line
+/// Read the number after `name` from a file with one name and number per line.
 fn read_field(path: &[u8], name: &[u8]) -> Option<u64> {
     let buf: [u8; 4096];
     find_field(read_file(path, &buf)?, name)

@@ -1,4 +1,4 @@
-//! Memory is managed by hand, with `defer` to not forget about it.
+//! Memory is managed manually. `defer` helps to ensure that it is freed.
 
 use std::collections::Vector;
 use std::mem::{alloc, free};
@@ -23,7 +23,7 @@ fn free_all(list: &mut Node) {
     }
 }
 
-/// Takes over the string, so it has to free it.
+/// Takes ownership of the string and is responsible for freeing it.
 fn consume(text: StringBuf) {
     defer text.free();
     println!("consumed: {}", text);
@@ -31,7 +31,7 @@ fn consume(text: StringBuf) {
 
 fn main() {
     let list: &mut Node = null;
-    // This happens at the end of the function, however it is left.
+    // Runs when the function returns, regardless of where it returns from.
     defer free_all(list);
 
     for i in 0..5 {
@@ -48,12 +48,12 @@ fn main() {
     defer text.free();
     text.extend_from_slice(", heap");
 
-    // `move` hands over the memory and leaves an empty string behind, so
-    // nothing is freed twice.
+    // `move` transfers ownership of the memory and leaves an empty string
+    // behind, which prevents a double free.
     consume(text.move());
     println!("left: `{}`", text);
 
-    // Collections can free what is in them, too.
+    // `free_all` frees the elements as well as the collection itself.
     let words: Vector<StringBuf> = Vector::new();
     defer words.free_all();
     for word in ["one", "two", "three"] {
@@ -61,7 +61,8 @@ fn main() {
     }
     println!("{} words, {} bytes for the vector itself", words.len(), words.capacity() * std::mem::size_of::<StringBuf>());
 
-    // In a debug build, this is caught. (In C, it would print who knows what.)
+    // Out-of-bounds access. Debug builds detect it and panic, while in C it
+    // would be undefined behavior.
     let index = words.len();
     println!("{}", words[index]);
 }

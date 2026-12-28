@@ -1,19 +1,21 @@
-//! A network that consists of a single program
+//! Loopback-only networking for sandboxed programs
 //!
-//! Programs can have servers and clients that talk to each other, but there must be no way out: not
-//! to the Internet, nor to anything else in the cluster. Without a network namespace (which takes
-//! privileges to make), the loopback interface is shared with a network that does have ways out. So
-//! programs do not get to say where a socket goes. They ask, and the runner does it for them if the
-//! answer is "to this machine":
+//! Programs may use sockets to communicate with themselves, but must not reach the Internet or the
+//! cluster. An isolated network namespace would require privileges, so the sandbox shares the
+//! container's network. To restrict it to loopback, system calls that take an address are
+//! intercepted with seccomp user notifications and executed by the runner:
 //!
-//! - `socket` is made here, and the program gets a duplicate of the file descriptor.
-//! - `connect`, `bind`, `listen` and `sendto` with an address are carried out here, on the runner's
-//!   own file descriptor for the same socket, with a copy of the address that was checked.
-//!   Any address becomes loopback, so that nobody else can connect either.
-//! - All else (`accept`, `read`, `poll`, `getsockname` ...) works on a real socket as usual.
+//! - `socket` creates the socket in the runner and passes a duplicate of the file descriptor to the
+//!   program.
+//! - `connect`, `bind`, `listen`, and `sendto` with an address are executed on the runner's own
+//!   descriptor for the same socket, using a validated copy of the address. Wildcard addresses are
+//!   replaced with loopback, so that the program's ports cannot be reached from outside.
+//! - All other calls (`accept`, `read`, `poll`, `getsockname`, etc.) are executed by the kernel
+//!   directly.
 //!
-//! The runner has to let go of its file descriptor as soon as possible. While it has one,
-//! a connection stays open even after the program has closed it.
+//! A connection stays open for as long as the runner holds a descriptor for it, even if the program
+//! has closed its own. The runner therefore closes its descriptors as soon as they are no longer
+//! needed.
 
 use std::io::{Error, Result};
 use std::collections::Vector;
@@ -25,10 +27,11 @@ use runner::policy;
 
 const MAX_SOCKETS: usize = 256;
 const MAX_DATAGRAM: usize = 65536;
-/// How long the runner can wait for a connection to be made, in milliseconds.
+/// Maximum time to wait for a connection to be established, in milliseconds. The supervisor is
+/// blocked during this time.
 const CONNECT_TIMEOUT: i32 = 100;
 
-/// A socket that the program has not said the last word about
+/// A socket that may still need intercepted calls, i.e. that is not yet connected or listening
 struct Socket {
     fd: libc::c_int,
     inode: u64,
@@ -37,15 +40,15 @@ struct Socket {
 }
 
 struct Loopback {
-    /// The port that the runner itself listens on, which is none of the program's business
+    /// The port that the runner listens on, which programs must not connect to
     own_port: u16,
     _sockets: Vector<Socket>,
 }
 
-/// An error code
+/// An `errno` value
 type Errno = libc::c_int;
 
-/// An address that is checked. It is large enough for all kinds that there are.
+/// A copy of a socket address of any family
 struct Address {
     storage: libc::sockaddr_storage,
     len: libc::socklen_t,
@@ -70,13 +73,13 @@ impl Loopback {
         self._sockets.free();
     }
 
-    /// Whether this is one of the system calls that are handled here.
+    /// Check whether a system call is handled by this module.
     fn handles(call: libc::c_long) -> bool {
         call == libc::SYS_socket || call == libc::SYS_connect || call == libc::SYS_bind
             || call == libc::SYS_listen || call == libc::SYS_sendto
     }
 
-    /// Carry out a system call for the program, or refuse to.
+    /// Execute an intercepted system call, or make it fail.
     fn handle(self: &mut Loopback, listener: &Listener, notification: &Notification) {
         if notification.call == libc::SYS_socket {
             let result = self._socket(listener, notification);
@@ -135,7 +138,8 @@ impl Loopback {
             return Result::err(errno());
         }
         if family != libc::AF_UNIX && kind == libc::SOCK_STREAM {
-            // What the previous program did must not matter.
+            // Allow binding to a port that still has connections in `TIME_WAIT` from a previous
+            // program.
             let one: libc::c_int = 1;
             libc::setsockopt(
                 fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, &one as &void,
@@ -167,7 +171,8 @@ impl Loopback {
         let socket = self._sockets[index];
         let address = self._address(listener, notification, 1, 2, socket, false)?;
 
-        // This must not block. The flag is shared with the program, which waits for the answer.
+        // Connect without blocking the supervisor. `O_NONBLOCK` is shared with the program's
+        // descriptor, but the calling thread is suspended until the original flags are restored.
         let flags = libc::fcntl(socket.fd, libc::F_GETFL);
         libc::fcntl(socket.fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
         let error = 0i32;
@@ -204,7 +209,8 @@ impl Loopback {
         }
         let error = errno();
         if error == libc::EADDRINUSE {
-            // It could be a socket that the program has closed, and only the runner still has.
+            // The port may belong to a socket that the program has already closed, and that is only
+            // kept open by the runner's descriptor. Close those and try again.
             let inode = socket.inode;
             self._prune();
             index = self._index_of(inode).ok_or(libc::EBADF)?;
@@ -220,7 +226,8 @@ impl Loopback {
         let index = self._find(notification, libc::EINVAL)?;
         let socket = self._sockets[index];
 
-        // A socket without an address would get one that is open to everybody.
+        // Listening on an unbound socket would bind it to all interfaces, so bind it to loopback
+        // first.
         if socket.family != libc::AF_UNIX && local_port(socket.fd) == 0 {
             let address = any_loopback(socket.family);
             if libc::bind(socket.fd, address.as_ptr(), address.len) != 0 {
@@ -265,7 +272,8 @@ impl Loopback {
         if sent < 0 { Result::err(errno()) } else { Result::ok(sent as i64) }
     }
 
-    /// The address that a system call has a pointer to, if it is one that the program may use.
+    /// Copy the socket address from the caller's memory and validate it. `pointer` and `len` are
+    /// the indices of the corresponding arguments.
     fn _address(
         self: &Loopback,
         listener: &Listener,
@@ -296,7 +304,7 @@ impl Loopback {
         let refused = if bind { libc::EADDRNOTAVAIL } else { libc::ENETUNREACH };
 
         if family == libc::AF_UNSPEC && !bind {
-            // Only the family matters: the socket is not to be connected any more.
+            // `AF_UNSPEC` dissolves the association of a connected socket. The rest is ignored.
             address.len = std::mem::size_of::<libc::sockaddr>() as libc::socklen_t;
             return Result::ok(address);
         }
@@ -353,10 +361,11 @@ impl Loopback {
         Result::ok(address)
     }
 
-    /// The socket that the file descriptor in the first argument of a system call is about.
+    /// Find the socket for the file descriptor in the first argument of a system call.
     ///
-    /// Another thread can replace it at any time, but then it is another socket of the program,
-    /// to which the same rules apply.
+    /// Another thread may replace the descriptor concurrently. This is harmless, because the call
+    /// is executed on the runner's own descriptor, which always refers to one of the program's
+    /// sockets.
     fn _find(
         self: &Loopback,
         notification: &Notification,
@@ -388,7 +397,7 @@ impl Loopback {
         self._sockets.pop();
     }
 
-    /// Forget all sockets that no process of the program has open any more.
+    /// Close the runner's descriptors for sockets that no process of the program has open anymore.
     fn _prune(self: &mut Loopback) {
         let used: Vector<u64> = Vector::new();
         defer used.free();
@@ -412,11 +421,15 @@ impl Loopback {
     }
 }
 
-/// Check, and make absolute, the path of a UNIX domain socket (or else `bytes` is an abstract name).
+/// Validate the address of a UNIX domain socket, and make its path absolute.
 ///
-/// As the runner is not restricted by Landlock like the program is, the socket has to be in one of
-/// the program's own directories. The program could swap a directory for a link right after this
-/// check. It would not gain anything: no other sockets are in the container.
+/// `bytes` is the part after the address family. If it starts with a zero byte, it is an abstract
+/// name, which is always allowed.
+///
+/// The runner is not restricted by Landlock, so this makes sure that the path is inside one of the
+/// scratch directories. The program could replace a directory with a symbolic link after the check,
+/// but this does not give it access to anything, because there are no other sockets in the
+/// container.
 fn _check_unix_address(
     pid: libc::pid_t,
     address: &mut Address,
@@ -492,7 +505,7 @@ fn local_port(fd: libc::c_int) -> u16 {
     if libc::getsockname(fd, &address as &mut libc::sockaddr, &len) != 0 {
         return 0;
     }
-    // (In both `sockaddr_in` and `sockaddr_in6`, the port follows the family.)
+    // The port has the same offset in `sockaddr_in` and `sockaddr_in6`.
     libc::ntohs((&address as &libc::sockaddr_in).sin_port)
 }
 
@@ -509,7 +522,7 @@ fn errno() -> Errno {
     Error::from_errno().as_errno().unwrap_or(libc::EIO)
 }
 
-/// The target of a symbolic link, or as much of it as there is room for.
+/// Read the target of a symbolic link, truncated to the size of `buf`.
 fn read_link(path: &[u8], buf: &mut [u8]) -> Option<&[u8]> {
     let c_path = std::ffi::CString::from_slice(path);
     defer c_path.free();
@@ -517,7 +530,7 @@ fn read_link(path: &[u8], buf: &mut [u8]) -> Option<&[u8]> {
     if len < 0 { Option::none() } else { Option::some(buf[..len as usize] as &[u8]) }
 }
 
-/// 1234 for `socket:[1234]`
+/// Parse the inode number from a link target such as `socket:[1234]`.
 fn inode_of_socket(target: &[u8]) -> Option<u64> {
     if !target.starts_with("socket:[") || target.len() < 10 {
         return Option::none();
@@ -525,7 +538,7 @@ fn inode_of_socket(target: &[u8]) -> Option<u64> {
     u64::parse(target[8..target.len() - 1])
 }
 
-/// Add the inodes of all sockets that a process has open.
+/// Append the inode numbers of all sockets that a process has open.
 fn sockets_of(pid: libc::pid_t, inodes: &mut Vector<u64>) {
     let dir = format!("/proc/{}/fd", pid).unwrap();
     defer dir.free();

@@ -1,10 +1,9 @@
-# Compiles and runs programs that anybody could have written, one at a time, so the number of
-# replicas is the number of programs that can run at once.
+# Compiles and runs untrusted programs. Each replica handles one job at a time, so the number of
+# replicas determines how many programs can run concurrently.
 #
-# What keeps the programs in is in the runner itself (see docs/security.md) and does not depend on
-# anything here. What is here is so that there would be nothing to be had if that failed: no
-# credentials, no privileges, nothing that lasts, and (where network policies are enforced) no
-# network.
+# The sandbox is implemented in the runner itself (see docs/security.md) and does not depend on this
+# configuration. The settings here limit the impact of a sandbox escape: the pod has no credentials,
+# no privileges, no persistent storage, and no network access if network policies are enforced.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,11 +18,11 @@ spec:
     metadata:
       labels: {app: runner}
     spec:
-      # Programs can see this.
+      # Hostname that is visible to programs
       hostname: playground
       automountServiceAccountToken: false
       enableServiceLinks: false
-      # A run that has begun can end first.
+      # Allow a running job to finish.
       terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
@@ -46,9 +45,10 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
-          # The runner ends a program that uses more than 512 MiB, or 768 MiB to compile, but it can
-          # only look every few milliseconds, and files are in memory too. If this limit is reached
-          # nevertheless, the container is started again, and only that one run is lost.
+          # The runner stops programs that exceed 512 MiB (768 MiB during compilation), including
+          # files in tmpfs. It checks every 5 ms, so usage can briefly be higher. If this limit is
+          # reached anyway, the kernel may kill the runner, in which case the container restarts and
+          # only the current job is lost.
           resources:
             requests: {cpu: 100m, memory: 256Mi}
             limits: {cpu: "2", memory: 1536Mi}
@@ -68,8 +68,8 @@ spec:
         - name: tmp
           emptyDir: {medium: Memory, sizeLimit: 128Mi}
 ---
-# Without an address of its own: the name resolves to all of the runners, and the web server looks for
-# one that is free.
+# Headless service: the name resolves to the addresses of all runners, and `web` connects to them
+# directly to find an idle one.
 apiVersion: v1
 kind: Service
 metadata:

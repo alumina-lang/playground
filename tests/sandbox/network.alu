@@ -1,6 +1,6 @@
-//! What a program can do with a network of its own, and what it cannot.
+//! Checks that loopback networking works and that all other network access is blocked.
 //!
-//! Each line that is printed is a check; none may start with FAIL.
+//! Prints one line per check. Failed checks start with FAIL.
 
 use std::net::{TcpListener, TcpStream, UdpSocket, SocketAddr, UnixListener, UnixStream, UnixAddr, NameLookup};
 use std::io::{Readable, Writable, Error};
@@ -23,7 +23,7 @@ fn address(host: &[u8], port: u16) -> SocketAddr {
     lookup.next().unwrap()
 }
 
-/// Send something there and back.
+/// Send data to a server and back.
 fn test_tcp(name: &[u8], bind_to: &[u8], connect_to: &[u8]) {
     let listener = TcpListener::bind(&address(bind_to, 0)).unwrap();
     defer listener.close();
@@ -33,7 +33,8 @@ fn test_tcp(name: &[u8], bind_to: &[u8], connect_to: &[u8]) {
         let (stream, _) = listener.accept().unwrap();
         let buf = StringBuf::new();
         defer buf.free();
-        // This only ends when the other side is closed, and nobody else has it open.
+        // This only returns once every descriptor for the other end is closed, including the
+        // runner's.
         stream.read_to_end(&buf).unwrap();
         stream.write_all(buf[..]).unwrap();
         stream.close().unwrap();
@@ -57,7 +58,7 @@ fn local_port(fd: libc::c_int) -> u16 {
     libc::ntohs((&address as &libc::sockaddr_in).sin_port)
 }
 
-/// The address that a socket is bound to must be 127.0.0.1, whatever the program has asked for.
+/// Check that a socket is bound to 127.0.0.1, even if the program requested another address.
 fn is_on_loopback(fd: libc::c_int) -> bool {
     let address: libc::sockaddr_in = std::mem::zeroed();
     let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
@@ -102,7 +103,7 @@ fn test_escapes() {
     message.msg_iovlen = 1;
     check("no sendmsg to the Internet", libc::sendmsg(fd, &message, 0) == -1 && errno() == libc::EPERM);
 
-    let option = [0x83u8, 7, 4, 8, 8, 8, 8, 0]; // a loose source route
+    let option = [0x83u8, 7, 4, 8, 8, 8, 8, 0]; // loose source route
     let ret = libc::setsockopt(fd, libc::IPPROTO_IP, libc::IP_OPTIONS, &option[0] as &void, 8);
     check("no source routes", ret == -1);
     let ret = libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_BINDTODEVICE, "eth0".as_ptr() as &void, 4);
@@ -117,12 +118,12 @@ fn test_escapes() {
     let any = inet(0, 0);
     let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
     libc::bind(fd, &any as &libc::sockaddr, LEN);
-    check("0.0.0.0 is only this machine", is_on_loopback(fd));
+    check("0.0.0.0 is replaced with loopback", is_on_loopback(fd));
     libc::close(fd);
 
     let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
     let ret = libc::listen(fd, 1);
-    check("a listener without an address is only for this machine", ret == 0 && is_on_loopback(fd));
+    check("an unbound listener is bound to loopback", ret == 0 && is_on_loopback(fd));
     libc::close(fd);
 
     for (name, family, kind) in [
@@ -137,7 +138,8 @@ fn test_escapes() {
     }
 }
 
-/// Another thread swaps the address all the time. Whichever the runner sees, it is the one it uses.
+/// Change the address in another thread while `connect` is being intercepted (TOCTOU). The runner
+/// must connect to the same address that it has validated.
 fn test_race() {
     let address = inet(0x7f000001, 9);
     let done = false;
@@ -153,7 +155,7 @@ fn test_race() {
         let ret = libc::connect(fd, &address as &libc::sockaddr, LEN);
         let error = if ret == 0 { 0 } else { errno() };
         if error == libc::EINPROGRESS {
-            // On this machine, the answer (that there is no server on port 9) is there at once.
+            // On loopback, the connection to the closed port 9 is refused immediately.
             let len = 4u32;
             libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ERROR, &error as &mut void, &len);
         }
@@ -164,7 +166,7 @@ fn test_race() {
     }
     *std::intrinsics::volatile(&done) = true;
     let _ = swapper.join();
-    check("changing the address while it is checked", !escaped);
+    check("no race between validating and using an address", !escaped);
 }
 
 fn test_udp() {
@@ -201,7 +203,7 @@ fn main() {
     test_udp();
     test_unix("/tmp/a.sock");
     test_unix("relative.sock");
-    check("a server for others to see", std::net::UnixListener::bind(&UnixAddr::from_path(Path::new("/dev/shm/x")).unwrap()).is_err());
+    check("no UNIX sockets outside the scratch directories", std::net::UnixListener::bind(&UnixAddr::from_path(Path::new("/dev/shm/x")).unwrap()).is_err());
     test_escapes();
     test_race();
     println!("done");

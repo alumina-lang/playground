@@ -28,7 +28,8 @@ fn main() {
         }
 
         let captures = captures.unwrap();
-        // (`defer` would wait until the end of the function.)
+        // Freed explicitly, because `defer` only runs when the function
+        // returns.
         let address = captures.get(1).unwrap();
         let path = captures.get(3).unwrap();
         let status = i32::parse(captures.get(4).unwrap()).unwrap();

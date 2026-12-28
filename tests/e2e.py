@@ -2,11 +2,11 @@
 # requires-python = ">=3.11"
 # dependencies = ["websockets==16.0", "boto3==1.42.20"]
 # ///
-"""Tests of a whole playground, wherever it runs: what works, what must not, and what is too much.
+"""End-to-end tests against a running playground.
 
     uv run tests/e2e.py [--url http://localhost:8080] [--jobs 2] [name...]
 
-The server has to allow for many runs in a short time (see compose.yaml).
+The rate limit of the server must be high enough for the tests (see compose.yaml).
 """
 
 import argparse
@@ -82,7 +82,7 @@ async def run(source, action="run", *, stdin=b"", kill_after=None, resize=None, 
 
 
 def request(method, path, body=None, headers=None):
-    """A plain request, which can be as wrong as it likes."""
+    """Send an HTTP request, which does not have to be valid at the application level."""
     connection = http.client.HTTPConnection(urlsplit(url).netloc, timeout=30)
     if body is not None and not isinstance(body, (bytes, str)):
         body = json.dumps(body)
@@ -92,7 +92,7 @@ def request(method, path, body=None, headers=None):
 
 
 def raw(data, wait=2.0):
-    """Send bytes to the server, and return what it says until it hangs up."""
+    """Send raw bytes and return the response until the server closes the connection."""
     parts = urlsplit(url)
     with socket.create_connection((parts.hostname, parts.port or 80), timeout=wait) as s:
         received = b""
@@ -106,10 +106,10 @@ def raw(data, wait=2.0):
 
 
 def healthy():
-    assert request("GET", "/healthz") == (200, b"ok"), "the server is gone"
+    assert request("GET", "/healthz") == (200, b"ok"), "the server is not responding"
 
 
-# -- What works --
+# -- Functionality --
 
 
 @test
@@ -150,7 +150,7 @@ async def upstream_examples():
         assert result.exited["reason"] is None, (path.name, result.exited)
 
     paths = sorted((ROOT / "alumina" / "examples").glob("*.alu"))
-    assert paths, "scripts/alumina.sh gets them"
+    assert paths, "no examples found: run scripts/alumina.sh first"
     await asyncio.gather(*(one(path) for path in paths))
 
 
@@ -211,7 +211,7 @@ async def listings():
 @test
 async def shares():
     source = "fn main() { println!(\"héllo\\x1b[31m\"); }"
-    # The server signs exactly the events that it has sent, so they are kept as they were.
+    # The signature covers the exact text of the events, so keep them unparsed.
     texts = {}
     async with websockets.connect(url.replace("http", "ws", 1) + "/api/run", origin=url) as ws:
         await ws.send(json.dumps({"source": source, "action": "run"}))
@@ -233,7 +233,7 @@ async def shares():
     assert status == 200 and document["source"] == source
     assert base64.b64decode(document["result"]["output"]) == output
 
-    # It is the same one the next time.
+    # Sharing the same document again returns the same ID.
     status, body = request("POST", "/api/shares", {"source": source, "action": "run", "result": shared})
     assert path.endswith(json.loads(body)["id"])
 
@@ -246,7 +246,7 @@ async def shares():
 
 @test
 async def old_shares():
-    """Links that the playground before this one has made. (This needs compose.s3.yaml.)"""
+    """Shares from the previous version of the playground. Requires compose.s3.yaml."""
     key = "shared/0123456789abcdef"
     try:
         client = boto3.client(
@@ -255,14 +255,14 @@ async def old_shares():
         )
         client.put_object(Bucket="playground", Key=key, Body=json.dumps({"code": "fn main() {}", "result": {"stdout": "x"}}))
     except botocore.exceptions.EndpointConnectionError:
-        print("(there is no S3 server)")
+        print("skipped: no S3 server")
         return
     status, body = request("GET", "/api/shares/0123456789abcdef")
     assert status == 200 and json.loads(body)["source"] == "fn main() {}" and b"result" not in body, body
     assert request("GET", "/api/shares/0123456789abcdee")[0] == 404
 
 
-# -- What must not --
+# -- Isolation and abuse --
 
 
 @test
@@ -295,14 +295,14 @@ async def nothing_is_left():
             ]).status();
         }
     """
-    # (There is no saying which runner it is, so ask all of them, probably.)
+    # It is not known which runner handles a job, so repeat this to likely cover all of them.
     for _ in range(3):
         await run(leave)
         output = (await run(look)).output.decode()
         assert "left" not in output and "sleep" not in output and "/a" not in output, output
 
 
-# (Name, source, reasons for the end that are fine)
+# Name: (source, acceptable termination reasons)
 BOMBS = {
     "memory": ("use std::mem::slice; fn main(){ loop { let s = slice::alloc::<u8>(16<<20); libc::memset(&s[0] as &mut void, 1, s.len()); let _ = libc::write(-1, &s[0] as &void, 1); } }", ["memory"]),
     "memory, 16 threads": ("use std::mem::slice; use std::thread::spawn; fn main(){ for _ in 0..16 { let _ = spawn(|| { loop { let s = slice::alloc::<u8>(4<<20); libc::memset(&s[0] as &mut void, 1, s.len()); let _ = libc::write(-1, &s[0] as &void, 1); } }); } std::thread::sleep(std::time::Duration::from_secs(20)); }", ["memory"]),
@@ -335,7 +335,7 @@ async def bombs():
             assert result.compiled["code"] == 0, (name, result.compiled["output"][:500])
             assert result.exited["reason"] in reasons, (name, result.exited)
 
-    # (They are not good neighbors, so one after the other.)
+    # Run these sequentially, because they compete for the same resources.
     for name, (source, reasons) in BOMBS.items():
         await one(name, source, reasons)
     assert (await run("fn main() { println!(\"still here\"); }")).output == b"still here\r\n"
@@ -392,7 +392,7 @@ async def bad_websockets():
     ws_url = url.replace("http", "ws", 1) + "/api/run"
     try:
         async with websockets.connect(ws_url, origin="https://evil.example"):
-            raise AssertionError("other sites can run things")
+            raise AssertionError("cross-origin connection was accepted")
     except websockets.InvalidStatus as e:
         assert e.response.status_code == 403
     for messages in (
@@ -408,9 +408,9 @@ async def bad_websockets():
                     async for _ in ws:
                         pass
         except (websockets.ConnectionClosed, AttributeError):
-            pass  # (The latter is what asyncio says if the server has hung up already.)
+            pass  # AttributeError: raised by asyncio if the server has already closed the connection
         healthy()
-    # Leaving without saying goodbye, over and over
+    # Disconnect repeatedly without a closing handshake.
     for _ in range(10):
         ws = await websockets.connect(ws_url, origin=url)
         await ws.send('{"source":"fn main() { loop {} }"}')
@@ -424,8 +424,8 @@ async def main():
     global url, arguments
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default=url)
-    parser.add_argument("--jobs", type=int, default=2, help="how many programs to run at once")
-    parser.add_argument("--s3", default="http://localhost:7070", help="the S3 server of compose.s3.yaml")
+    parser.add_argument("--jobs", type=int, default=2, help="number of concurrent runs")
+    parser.add_argument("--s3", default="http://localhost:7070", help="S3 endpoint from compose.s3.yaml")
     parser.add_argument("names", nargs="*", metavar="name", help=", ".join(tests))
     arguments = parser.parse_args()
     url = arguments.url.rstrip("/")

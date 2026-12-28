@@ -7,13 +7,13 @@ import { brotliCompress, constants, gzip } from "node:zlib";
 const compressBrotli = promisify(brotliCompress);
 const compressGzip = promisify(gzip);
 
-/** The server has no compression of its own, but it knows about files that are compressed. */
+/** Compress assets at build time. The server only serves precompressed files. */
 function compressed(): Plugin {
   return {
     name: "compressed",
     apply: "build",
     enforce: "post",
-    // (Once everything is written, as other plugins change the code until then.)
+    // Run after all files are written, because other plugins may still modify them before that.
     async writeBundle({ dir }, bundle) {
       await Promise.all(Object.keys(bundle).map(async (name) => {
         if (/\.(woff2|png|ico)$/.test(name)) return;
@@ -45,7 +45,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      // (The server only accepts WebSockets from its own origin.)
+      // The server rejects WebSocket connections from other origins.
       "/api": { target: server, ws: true, changeOrigin: true, headers: { origin: server } },
     },
   },

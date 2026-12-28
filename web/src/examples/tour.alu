@@ -1,4 +1,4 @@
-//! A quick tour. Point at any name to see what it is.
+//! An overview of the language. Hover over a name to see its type.
 
 use std::string::{split_whitespace, to_upper};
 
@@ -16,12 +16,12 @@ struct Body {
 impl Body {
     use std::fmt::{Formatter, Result, write};
 
-    // Functions with `self` are called like methods...
+    // Functions with a `self` parameter can be called with method syntax.
     fn volume(self: &Body) -> f64 {
         4.0 / 3.0 * 3.14159265 * self.radius_km * self.radius_km * self.radius_km
     }
 
-    // ...and this one says how to print it.
+    // Implementing `fmt` makes the type printable with `{}`.
     fn fmt<F: Formatter<F>>(self: &Body, f: &mut F) -> Result {
         let kind = switch self.kind {
             Kind::Planet => "planet",
@@ -32,7 +32,7 @@ impl Body {
     }
 }
 
-/// Generic functions say what they need of a type.
+/// Protocol bounds specify which operations a generic type must support.
 fn largest<T, K: std::cmp::Comparable<K>, F: Fn(&T) -> K>(items: &[T], key: F) -> &T {
     let best = &items[0];
     for item in items.iter_ref() {
@@ -57,14 +57,15 @@ fn main() {
     let big = bodies[..].largest(|b: &Body| -> f64 { b.radius_km });
     println!("The largest is {}.", big.name);
 
-    // Everything is an expression.
+    // Blocks are expressions and evaluate to their last expression.
     let ratio = {
         let (earth, moon) = (&bodies[0], &bodies[1]);
         earth.volume() / moon.volume()
     };
     println!("{} moons fit into the Earth.", ratio as i32);
 
-    // Strings are slices of bytes. Any function can be called like a method.
+    // Strings are byte slices. Any function in scope can be called with method
+    // syntax.
     for word in "so long and thanks for all the fish".split_whitespace() {
         print!("{}{} ", word[0].to_upper().char(), word[1..]);
     }

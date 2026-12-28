@@ -1,4 +1,5 @@
-# Not every cluster enforces these, so nothing relies on it: programs have no network to begin with.
+# Defense in depth. Some clusters do not enforce network policies, so the sandbox does not rely on
+# them to block network access.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -32,10 +33,11 @@ spec:
             matchLabels: {app: runner}
       ports:
         - port: runner
-    # DNS, for the addresses of the runners and of the storage
+    # DNS, for resolving the runners and the S3 endpoint
     - ports:
         - {port: 53, protocol: UDP}
         - {port: 53, protocol: TCP}
-    # The storage. (If it is not on port 443, or if its addresses are known, change this.)
+    # S3. Restrict this to the endpoint's addresses if they are known, and adjust the port if it is
+    # not 443.
     - ports:
         - {port: 443}

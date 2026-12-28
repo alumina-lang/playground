@@ -21,7 +21,8 @@ fn encode(bytes: &[u8]) -> StringBuf {
     result
 }
 
-/// The bytes that `text` stands for, or none if it is not valid.
+/// Decode a Base64 string. Returns `none` if it is not valid. The result must be freed by the
+/// caller.
 fn decode(text: &[u8]) -> Option<StringBuf> {
     if text.len() % 4 != 0 {
         return Option::none();
@@ -47,7 +48,7 @@ fn decode(text: &[u8]) -> Option<StringBuf> {
             bits &= (1u32 << count) - 1;
         }
     }
-    // (What is left over has to be zero.)
+    // Reject truncated input and non-zero trailing bits, so each value has only one encoding.
     if count >= 6 || bits != 0 {
         result.free();
         return Option::none();

@@ -1,6 +1,6 @@
-//! What a program can do to the machine that it runs on.
+//! Checks that system calls, files, and other processes are restricted.
 //!
-//! Each line that is printed is a check; none may start with FAIL.
+//! Prints one line per check. Failed checks start with FAIL.
 
 use std::fmt::format;
 use std::fs::{File, Path, OpenOptions, exists, create_directory, read_directory};
@@ -22,7 +22,7 @@ fn can_read(path: &[u8]) -> bool {
     if fd < 0 { return false; }
     defer libc::close(fd);
     let byte: [u8; 1];
-    // (Some files in /proc can be opened, but not read.)
+    // Some files in /proc can be opened but not read.
     libc::read(fd, &byte[0] as &mut void, 1) >= 0 || errno() == libc::EISDIR || errno() == libc::EAGAIN
 }
 
@@ -56,7 +56,7 @@ fn test_files() {
     }
     check("/tmp can be written", can_write("/tmp/x"));
     check("/work can be written", can_write("/work/x"));
-    check("/tmp/link leads nowhere", libc::symlink("/etc/shadow\0".as_ptr() as &libc::c_char, "/tmp/link\0".as_ptr() as &libc::c_char) == 0 && !can_read("/tmp/link"));
+    check("symbolic links do not bypass restrictions", libc::symlink("/etc/shadow\0".as_ptr() as &libc::c_char, "/tmp/link\0".as_ptr() as &libc::c_char) == 0 && !can_read("/tmp/link"));
     check("no hard links to other files", libc::link("/usr/bin/uname\0".as_ptr() as &libc::c_char, "/tmp/uname\0".as_ptr() as &libc::c_char) != 0);
     check("no devices", libc::mknod("/tmp/null\0".as_ptr() as &libc::c_char, libc::S_IFCHR | 0o666, 0x103) != 0);
 }
@@ -107,16 +107,16 @@ fn test_system_calls() {
     check_denied!("chroot", libc::SYS_chroot, "/tmp\0".as_ptr() as &libc::c_char);
     check_denied!("personality", libc::SYS_personality, 0x0040000);
     check_denied!("syslog", libc::SYS_syslog, 10, 0, 0);
-    check("typing into the terminal", libc::ioctl(0, libc::TIOCSTI, "x".as_ptr()) == -1);
-    check("huge pages stay off", libc::prctl(libc::PR_SET_THP_DISABLE, 0, 0, 0, 0) == -1);
+    check("no input injection into the terminal", libc::ioctl(0, libc::TIOCSTI, "x".as_ptr()) == -1);
+    check("huge pages cannot be enabled", libc::prctl(libc::PR_SET_THP_DISABLE, 0, 0, 0, 0) == -1);
 }
 
 #[cfg(target_arch = "x86_64")]
 fn test_other_architectures() {
-    // The same instruction set has two more sets of system calls, with other numbers.
+    // x86-64 kernels support two additional system call ABIs with different numbers: i386 and x32.
     let pid = libc::fork();
     if pid == 0 {
-        // getpid with 32 bits, and if that did not end the process, exit_group(0)
+        // Call getpid through the i386 ABI. If this does not kill the process, call exit_group(0).
         std::intrinsics::asm("movl $$20, %eax; int $$0x80; movl $$231, %eax; xorl %edi, %edi; syscall");
     }
     let status = 0;
@@ -131,7 +131,7 @@ fn test_other_architectures() {}
 
 fn test_environment() {
     for (name, _) in std::process::env() {
-        check(format!("${} is one of ours", name).unwrap()[..],
+        check(format!("${} is an expected variable", name).unwrap()[..],
             ["PATH", "HOME", "PWD", "TMPDIR", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "COLORTERM"][..]
                 .iter().any(|=name, n: &[u8]| -> bool { n == name }));
     }
@@ -151,7 +151,7 @@ fn main() {
     test_processes();
     test_system_calls();
     test_other_architectures();
-    // Something for the next one to find
+    // Leave a process and inaccessible files behind, which must be gone when the next program runs.
     shell("(sleep 1000; echo) >/dev/null 2>&1 & mkdir -p /tmp/a/b/c && echo secret > /tmp/a/b/c/d && chmod 000 /tmp/a/b/c /tmp/a/b /tmp/a");
     println!("done");
 }

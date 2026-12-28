@@ -6,7 +6,7 @@ import { reveal } from "./editor/intelligence";
 import { alumina } from "./editor/language";
 import { element, find } from "./ui/dom";
 
-/** Shows files of the standard library, instead of the program */
+/** Displays files of the standard library in place of the program */
 export class Library {
   private view?: EditorView;
   private path = "";

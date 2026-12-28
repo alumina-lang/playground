@@ -1,4 +1,4 @@
-# The whole thing in a cluster on this machine:
+# Overlay for a local kind cluster:
 #
 #   docker compose build
 #   for i in web runner; do docker tag alumina-playground-$i alumina-playground-$i:local; done

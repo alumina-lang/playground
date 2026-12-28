@@ -1,16 +1,16 @@
 import { StateEffect, StateField, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 
-/** How many colors there are in `styles/code.css` */
+/** Number of `.tint-*` classes in `styles/code.css` */
 const TINTS = 8;
 
-/** The lines of a program and those of a listing that belong together: they get the same color. */
+/** Maps source lines to listing lines, and assigns a color to each source line that has any */
 export class LineMap {
-  /** The color of each line of the program */
+  /** Color index for each source line */
   readonly tints = new Map<number, number>();
   private readonly listed = new Map<number, number[]>();
 
-  /** For each line of the listing, the line of the program (from 1), or 0 */
+  /** `lines` contains the source line for each line of the listing, or 0 if there is none. */
   constructor(readonly lines: number[]) {
     lines.forEach((line, i) => {
       if (line === 0) return;
@@ -18,17 +18,17 @@ export class LineMap {
       if (others) others.push(i + 1);
       else this.listed.set(line, [i + 1]);
     });
-    // (Neighbors get different ones.)
+    // Assign colors in order, so that neighboring lines have different colors.
     [...this.listed.keys()].sort((a, b) => a - b).forEach((line, i) => this.tints.set(line, i % TINTS));
   }
 
-  /** The lines of the listing that come from a line of the program */
+  /** Get the listing lines that were generated from a source line. */
   linesFor(line: number): number[] {
     return this.listed.get(line) ?? [];
   }
 }
 
-/** The color of each line, or none */
+/** Color index for each line that has one */
 const setTints = StateEffect.define<Map<number, number>>();
 const setLinked = StateEffect.define<number[]>();
 
@@ -65,7 +65,10 @@ const linked = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
-/** Lets lines have colors, and says which one the pointer is on (or none). */
+/**
+ * Extension that displays line colors and reports the line under the pointer, or null if there is
+ * none.
+ */
 export function linkable(onLine: (line: number | null) => void, onClick?: (line: number) => void): Extension {
   let last: number | null = null;
   const tell = (line: number | null) => {

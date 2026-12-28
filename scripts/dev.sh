@@ -1,6 +1,6 @@
 #!/bin/sh
-# Run a command in the toolchain container, with the sources in /src. What is built is kept in a
-# volume, so only what has changed is built again:
+# Run a command in the toolchain container, with the sources mounted at /src. Build artifacts are
+# kept in a volume for incremental builds.
 #
 #   scripts/dev.sh make BUILD=/build test
 set -eu

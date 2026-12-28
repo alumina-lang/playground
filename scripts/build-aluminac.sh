@@ -1,6 +1,7 @@
 #!/bin/sh
-# Build aluminac from its sources with a released one (no Rust, no alumina-boot):
-# build-aluminac.sh <alumina sources> <build directory>
+# Build aluminac from source using the released bootstrap compiler. Does not require Rust.
+#
+#   scripts/build-aluminac.sh <alumina sources> <build directory>
 set -eu
 src=$1
 out=$2

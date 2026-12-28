@@ -1,10 +1,10 @@
-//! Compiles and runs programs that anybody could have written
+//! Compiles and runs untrusted programs
 //!
-//! A runner is the first and only process of a container, and does one thing at a time. That is what
-//! makes it simple to leave nothing behind for the next program: all other processes can be killed,
-//! and all files removed. To run more programs at the same time, there have to be more runners.
+//! A runner is PID 1 of its own container and handles one job at a time. This makes cleaning up
+//! between jobs reliable: it can kill all other processes and remove all files in the scratch
+//! directories. Concurrency is achieved by running more replicas.
 //!
-//! Programs are run in the sandbox that is described in [policy], and so is the compiler.
+//! Both the compiler and the compiled program run in the sandbox described in [policy].
 
 use std::io::{Error, Result};
 use std::collections::Vector;
@@ -21,30 +21,31 @@ use runner::supervisor::{Supervisor, Limits, Outcome, Reason};
 
 const MIB: u64 = 1 << 20;
 
-/// How much assembly or LLVM IR is read, and how much of that is sent once it is tidied up
+/// Maximum size of the compiler's assembly or LLVM IR output, and of the filtered listing that is
+/// sent to the browser
 const MAX_ARTIFACT: usize = 24 << 20;
 const MAX_LISTING: usize = 1 << 20;
 
 struct Runner {
     port: u16,
-    /// Listens for connections
+    /// Listening socket
     socket: libc::c_int,
-    /// Receives signals
+    /// signalfd for `SIGCHLD`, `SIGTERM`, and `SIGINT`
     signals: libc::c_int,
-    /// Whether the runner is to end
+    /// Whether the runner is shutting down
     stopping: bool,
 
     compiler: &[u8],
     sysroot: &[u8],
-    /// Arguments for the linker, for things that programs need sometimes
+    /// Additional linker arguments for running programs, e.g. for native libraries
     link_args: &[u8],
-    /// The version of Landlock, or 0 to do without
+    /// Landlock ABI version, or 0 to run without Landlock
     landlock: i32,
     compile_limits: Limits,
     run_limits: Limits,
 }
 
-/// The entry point of `playground runner`
+/// Entry point of the `runner` binary
 fn serve() {
     if libc::getpid() != 1 {
         eprintln!("The runner kills all other processes that it can see after each run, so it only");
@@ -63,7 +64,8 @@ fn serve() {
 
 impl Runner {
     fn new() -> Result<Runner> {
-        // Programs cannot look at this process, whatever else may fail to stop them.
+        // Prevent programs from accessing the runner's memory or `/proc` entries, as an additional
+        // layer in case the sandbox fails to.
         sandbox::check(libc::prctl(libc::PR_SET_DUMPABLE, 0u64, 0u64, 0u64, 0u64))?;
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
 
@@ -106,7 +108,7 @@ impl Runner {
         })
     }
 
-    /// Wait for a connection, and do what it asks for.
+    /// Wait for a connection and handle its job.
     fn serve_one(self: &mut Runner) {
         let polls = [
             libc::pollfd { fd: self.socket, events: libc::POLLIN, revents: 0 },
@@ -128,7 +130,7 @@ impl Runner {
         defer client.free();
         client.send(Kind::Json, "{\"type\":\"ready\"}");
 
-        // The other side has the request ready.
+        // `web` sends the job as soon as it receives "ready", so a short timeout is enough.
         let started = Instant::now();
         while !client.closed && !self.stopping && started.elapsed().total_secs() < 5.0 {
             let polls = [
@@ -183,13 +185,14 @@ impl Runner {
         let source = string_field(request, "source", "");
         File::write_string(Path::new("/work/main.alu"), source)?;
 
-        // -- The compiler --
+        // -- Compilation --
         let args: Vector<&[u8]> = Vector::from_slice(&[
             self.compiler, "--sysroot", self.sysroot, "--diagnostics", "json",
             "--cfg", "threading"
         ]);
         defer args.free();
-        // (With this, the C compiler has something to do too, which takes as long as all the rest.)
+        // Coroutines include C code, which doubles the compilation time, so only enable them if the
+        // program may need them.
         if source.contains("yield") {
             args.extend_from_slice(&["--cfg", "coroutines"]);
         }
@@ -205,7 +208,7 @@ impl Runner {
         }
         switch action {
             "check" => args.push("--check"),
-            // (The syntax only makes a difference for x86.)
+            // Intel syntax. This option only has an effect on x86-64.
             "asm" => args.extend_from_slice(&["-S", "-masm=intel"]),
             "llvm-ir" => args.push("--emit-llvm"),
             "test" => args.push("--test"),
@@ -215,7 +218,7 @@ impl Runner {
             args.extend_from_slice(&["--link-args", self.link_args]);
         }
         if artifact.len() > 0 {
-            // (For the lines that everything is from)
+            // The listing needs debug information to determine source lines.
             args.push("-g");
         }
         if action != "check" {
@@ -253,7 +256,7 @@ impl Runner {
             _send_stage(client, "listing");
             let text = files::read(artifact, MAX_ARTIFACT)?;
             defer text.free();
-            // (The program's own functions, unless it asks for those of the library too)
+            // Only include the program's own functions, unless library functions were requested.
             let everything = runner::bool_field(request, "library", false);
             let listing = if action == "asm" {
                 listing::assembly(text[..], everything)
@@ -280,7 +283,7 @@ impl Runner {
             return Result::ok(());
         }
 
-        // -- The program --
+        // -- Execution --
         let args: Vector<&[u8]> = Vector::from_slice(&["/work/main"]);
         defer args.free();
         let given = field(request, "args");
@@ -333,20 +336,20 @@ impl Runner {
         Result::ok(supervisor.run())
     }
 
-    /// Leave nothing for the next program.
+    /// Kill all remaining processes and clear the scratch directories.
     fn clean_up(self: &mut Runner) {
         processes::kill_all(0);
         for dir in [WORK_DIR, TEMP_DIR] {
             let result = files::clear(dir);
             if result.is_err() {
-                // The next one is better off with a new container.
+                // Exit so that Kubernetes restarts the container with empty directories.
                 eprintln!("runner: {} could not be cleared: {}", dir, result.unwrap_err());
                 std::process::exit(1);
             }
         }
     }
 
-    /// Turn a connection down, as there is one already. The other side will ask another runner.
+    /// Reject a connection while a job is running. `web` will then try another runner.
     fn refuse(self: &mut Runner) {
         let fd = libc::accept4(self.socket, null, null, libc::SOCK_CLOEXEC);
         if fd >= 0 {
@@ -356,7 +359,7 @@ impl Runner {
         }
     }
 
-    /// See which signals there are.
+    /// Read all pending signals.
     fn read_signals(self: &mut Runner) {
         loop {
             let info: libc::signalfd_siginfo;
@@ -364,7 +367,8 @@ impl Runner {
             if libc::read(self.signals, &info as &mut void, len) != len as isize {
                 break;
             }
-            // (One that is from outside of the container, where process IDs mean nothing here)
+            // `ssi_pid` is 0 if the sender is outside the container's PID namespace. Programs
+            // inside the container must not be able to stop the runner.
             if info.ssi_signo == libc::SIGTERM as u32 && info.ssi_pid == 0 {
                 self.stopping = true;
             }
@@ -373,7 +377,7 @@ impl Runner {
 }
 
 fn _listen(port: u16) -> Result<libc::c_int> {
-    // (Also accepts IPv4 connections. Without IPv6, there is only that.)
+    // Use a dual-stack socket, and fall back to IPv4 if IPv6 is not available.
     let fd = libc::socket(libc::AF_INET6, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0);
     let one: libc::c_int = 1;
     let zero: libc::c_int = 0;
@@ -451,7 +455,7 @@ fn _lines(lines: &[u32]) -> JsonValue {
     JsonValue::array(values)
 }
 
-/// A string in a JSON object, or something else if there is none.
+/// Get a string field of a JSON object, or a default if it is missing or not a string.
 fn string_field(object: &JsonValue, name: &[u8], default: &[u8]) -> &[u8] {
     let value = field(object, name);
     if value.is_some() && value.unwrap().as_string().is_some() {
@@ -461,7 +465,7 @@ fn string_field(object: &JsonValue, name: &[u8], default: &[u8]) -> &[u8] {
     }
 }
 
-/// A number in a JSON object that is made to fit into a range.
+/// Get a numeric field of a JSON object, clamped to a range.
 fn number_field(object: &JsonValue, name: &[u8], default: i32, min: i32, max: i32) -> i32 {
     let value = field(object, name);
     let number = if value.is_some() { value.unwrap().as_number::<i32>().unwrap_or(default) } else { default };
@@ -473,7 +477,7 @@ fn bool_field(object: &JsonValue, name: &[u8], default: bool) -> bool {
     if value.is_some() { value.unwrap().as_boolean().unwrap_or(default) } else { default }
 }
 
-/// Whatever has this name in a JSON object, if that is what it is
+/// Get a field of a JSON object. Returns `none` if it is missing or if `object` is not an object.
 fn field(object: &JsonValue, name: &[u8]) -> Option<&JsonValue> {
     let map = object.as_object();
     if map.is_none() {

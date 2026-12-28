@@ -1,9 +1,9 @@
 #![docs(no_index)]
 
-//! HTTP requests with libcurl
+//! HTTP client based on libcurl
 //!
-//! These are bindings to the parts of [libcurl](https://curl.se/libcurl/) that a simple client
-//! needs. Programs have to be linked with it (`--link-args -lcurl`).
+//! Contains bindings for the subset of [libcurl](https://curl.se/libcurl/) needed by a simple
+//! client. Programs must be linked with libcurl (`--link-args -lcurl`).
 //!
 //! ```rust,ignore
 //! let request = curl::Request::new("PUT", "https://example.com/file");
@@ -20,7 +20,7 @@ use std::ffi::CString;
 use std::string::StringBuf;
 use std::fmt::format;
 
-// (The names are those of libcurl.)
+// libcurl C API
 extern "C" fn curl_global_init(flags: libc::c_long) -> libc::c_int;
 extern "C" fn curl_easy_init() -> &mut void;
 extern "C" fn curl_easy_setopt(handle: &mut void, option: libc::c_int, ...) -> libc::c_int;
@@ -47,7 +47,7 @@ const _OPT_CONNECTTIMEOUT_MS: libc::c_int = 156;
 const _OPT_PROTOCOLS_STR: libc::c_int = 10318;
 const _INFO_RESPONSE_CODE: libc::c_int = 0x200002;
 
-/// An error from libcurl, such as when a host cannot be reached
+/// A libcurl error, such as a failed connection
 struct Error {
     code: i32,
 }
@@ -63,7 +63,7 @@ impl Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
-/// Prepare libcurl. This has to be called once, before there are other threads.
+/// Initialize libcurl. Must be called once, before any other threads are started.
 fn init() {
     curl_global_init(_GLOBAL_DEFAULT);
 }
@@ -83,7 +83,7 @@ impl Response {
 struct Request {
     _handle: &mut void,
     _headers: &mut void,
-    /// Limits how much of a response is kept, in bytes. More is an error.
+    /// Maximum size of the response body, in bytes. Larger responses fail with an error.
     max_response: usize,
 }
 
@@ -102,7 +102,7 @@ extern "C" fn _write(data: &u8, size: libc::size_t, count: libc::size_t, sink: &
 }
 
 impl Request {
-    /// A request that takes no longer than 10 seconds. Only HTTP and HTTPS are possible, and
+    /// Create a request with a timeout of 10 seconds. Only HTTP and HTTPS URLs are allowed, and
     /// redirects are not followed.
     fn new(method: &[u8], url: &[u8]) -> Request {
         let handle = curl_easy_init();
@@ -117,13 +117,14 @@ impl Request {
         curl_easy_setopt(handle, _OPT_URL, c_url.ptr);
         curl_easy_setopt(handle, _OPT_CUSTOMREQUEST, c_method.ptr);
         curl_easy_setopt(handle, _OPT_PROTOCOLS_STR, "http,https\0".as_ptr());
-        // (Signals and threads do not mix.)
+        // libcurl uses signals for DNS timeouts by default, which is not safe in multithreaded
+        // programs.
         curl_easy_setopt(handle, _OPT_NOSIGNAL, 1 as libc::c_long);
         if method == "HEAD" {
             curl_easy_setopt(handle, _OPT_NOBODY, 1 as libc::c_long);
         }
         request.timeout(10.0);
-        // No waiting for `100 Continue`
+        // Disable `Expect: 100-continue`, which adds a round trip to uploads.
         request.header("Expect", "");
         request
     }
@@ -133,21 +134,23 @@ impl Request {
         curl_easy_setopt(self._handle, _OPT_CONNECTTIMEOUT_MS, (seconds * 500.0) as libc::c_long);
     }
 
-    /// Add a header, or remove one that is there by default if the value is empty.
+    /// Add a header. An empty value removes a header that libcurl sends by default.
     fn header(self: &mut Request, name: &[u8], value: &[u8]) {
         let text = format!("{}:{}{}\0", name, if value.len() > 0 { " " } else { "" }, value).unwrap();
         defer text.free();
         self._headers = curl_slist_append(self._headers, text[..].as_ptr() as &libc::c_char);
     }
 
-    /// Set the body. It is not copied, so it has to be there until the request was sent.
+    /// Set the request body. The body is not copied and must remain valid until [send] returns.
     fn body(self: &mut Request, body: &[u8]) {
         curl_easy_setopt(self._handle, _OPT_POSTFIELDSIZE_LARGE, body.len() as i64);
         curl_easy_setopt(self._handle, _OPT_POSTFIELDS, body.as_ptr());
         self.header("Content-Type", "");
     }
 
-    /// Send the request, and wait for the response. Any status code is a success.
+    /// Send the request and wait for the response.
+    ///
+    /// Responses with an error status code (4xx or 5xx) are returned as `ok`.
     fn send(self: &mut Request) -> Result<Response> {
         let write: fn(&u8, libc::size_t, libc::size_t, &mut _Sink) -> libc::size_t = _write;
         let sink = _Sink { body: StringBuf::new(), limit: self.max_response };

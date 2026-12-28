@@ -3,6 +3,6 @@ kind: Namespace
 metadata:
   name: alumina-playground
   labels:
-    # Nothing in here needs more than any pod may have. This makes sure of it.
+    # All pods comply with the strictest Pod Security Standard. This enforces it.
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: latest

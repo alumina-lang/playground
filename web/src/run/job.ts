@@ -13,11 +13,11 @@ export interface Job {
   args?: string[];
 }
 
-/** How the compiler or a program ended */
+/** Outcome of running the compiler or a program */
 export interface Outcome {
   code: number | null;
   signal: number | null;
-  /** Which limit it ran into, or that somebody stopped it */
+  /** The limit that was exceeded, or "stopped" if the run was canceled */
   reason: "stopped" | "time" | "cpu" | "memory" | "output" | null;
   seconds: number;
   cpu_seconds: number;
@@ -28,12 +28,15 @@ export interface Outcome {
 export interface Artifact {
   kind: "asm" | "llvm-ir";
   text: string;
-  /** For each line, the line of the program that it comes from, or 0 */
+  /** Source line for each line of `text`, or 0 if there is none */
   lines: number[];
   truncated: boolean;
 }
 
-/** All that a job has resulted in. This is also what can be shared, so it has the original events. */
+/**
+ * Complete result of a job. `compiled` and `exited` contain the original JSON of the events,
+ * because the signature covers their exact text.
+ */
 export interface Result {
   job: Job;
   compiled?: string;
@@ -78,7 +81,7 @@ export function size(bytes: number): string {
   return bytes < 1 << 20 ? `${Math.round(bytes / 1024)} KiB` : `${(bytes / (1 << 20)).toFixed(1)} MiB`;
 }
 
-/** How something ended, in a few words, and whether that was well */
+/** Short description of an outcome, and whether it is a success */
 export function describeOutcome(outcome: Outcome): { isGood: boolean; text: string } {
   switch (outcome.reason) {
     case "stopped": return { isGood: false, text: "Stopped" };

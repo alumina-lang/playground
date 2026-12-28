@@ -1,17 +1,18 @@
-//! Settings, all of which come from environment variables
+//! Configuration from environment variables
 
 use std::process::env;
 use std::string::StringBuf;
 
-/// The value of an environment variable, or something else if it is not set or is empty.
+/// Get an environment variable, or a default if it is unset or empty.
 ///
-/// The value lasts as long as the process.
+/// The result is never freed, so it can be stored for the lifetime of the process.
 fn string(name: &[u8], default: &[u8]) -> &[u8] {
     let value = env().get(name).unwrap_or("");
     if value.len() > 0 { value } else { default }
 }
 
-/// A number, or a default. Anything that is not a number is an error.
+/// Get a numeric environment variable, or a default if it is unset or empty. Panics if the value is
+/// not a valid number.
 fn number<T: std::builtins::Integer>(name: &[u8], default: T) -> T {
     let value = string(name, "");
     if value.len() == 0 {

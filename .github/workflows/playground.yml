@@ -1,7 +1,7 @@
 name: Playground
 
-# Everything is built from nothing each time, which takes a few minutes, but then the packages of Ubuntu
-# and LLVM in the images are the newest ones.
+# Images are built without a layer cache. This takes a few minutes, but ensures that they contain
+# the latest Ubuntu and LLVM packages.
 on:
   push:
     branches: [master, "ci/**"]
@@ -9,16 +9,18 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # (On master, one after the other, so that `latest` is the last one.)
+  # Runs on master are queued instead of canceled, so that `latest` always ends up at the newest
+  # commit.
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 permissions:
   contents: read
 
 env:
-  # ghcr.io/alumina-lang/playground-web and -runner
+  # Prefix for ghcr.io/alumina-lang/playground-web and playground-runner
   IMAGE: ghcr.io/${{ github.repository }}
-  # Compose does not need to say how it built an image, and a plain image is easier to put together.
+  # Provenance attestations would turn each single-architecture image into an index, which
+  # complicates combining them into a multi-architecture image.
   BUILDX_NO_DEFAULT_ATTESTATIONS: 1
 
 jobs:
@@ -45,7 +47,7 @@ jobs:
         with:
           enable-cache: false
 
-      # (With the tests of the page.)
+      # This also runs the type check and tests of the page.
       - name: Build
         run: docker compose build
 
@@ -59,7 +61,7 @@ jobs:
 
       - name: End-to-end tests
         run: |
-          scripts/alumina.sh # (for its examples)
+          scripts/alumina.sh # for the upstream examples
           uv run tests/e2e.py
 
       - name: Broken requests
@@ -76,7 +78,7 @@ jobs:
           cp deploy/example/secrets.env.example deploy/example/secrets.env
           for i in example kind; do kubectl kustomize deploy/$i > /dev/null; done
 
-      # The images that were tested, not others that were built from the same sources.
+      # Push the exact images that were tested instead of rebuilding them.
       - name: Push the images
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         run: |
@@ -86,7 +88,7 @@ jobs:
             docker push -q $IMAGE-$i:$GITHUB_SHA-${{ matrix.arch }}
           done
 
-  # One tag for both architectures: that of the commit, and `latest`.
+  # Combine the images for both architectures under one tag: the commit SHA, and `latest`.
   publish:
     name: Publish
     needs: check

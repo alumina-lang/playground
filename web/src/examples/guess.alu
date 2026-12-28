@@ -1,4 +1,4 @@
-//! Click into the output and type.
+//! An interactive program. Click the output pane and type your guess.
 
 use std::io::{BufferedReader, StdioStream, read_line};
 use std::random::thread_rng;

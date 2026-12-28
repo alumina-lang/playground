@@ -1,4 +1,4 @@
-//! The files that a program leaves behind
+//! Cleaning up the scratch directories and reading files written by untrusted programs
 
 use std::io::{Error, Result};
 use std::collections::Vector;
@@ -7,9 +7,10 @@ use std::string::StringBuf;
 
 /// Remove everything in a directory, but not the directory itself.
 ///
-/// No program must be running that could still change it. It can have left anything: directories that
-/// cannot be read, or that are nested so deeply that neither a path nor recursion can get there. So
-/// this does not go down. It moves the directories that it finds up, until there are only empty ones.
+/// All processes of the program must have been killed already. The program may have left
+/// directories without read permission, or nested so deeply that paths exceed `PATH_MAX` and
+/// recursion would overflow the stack. To handle any depth, nested directories are moved to the top
+/// level until only empty ones remain.
 fn clear(path: &[u8]) -> Result<()> {
     let c_path = CString::from_slice(path);
     defer c_path.free();
@@ -22,7 +23,7 @@ fn clear(path: &[u8]) -> Result<()> {
     Result::ok(())
 }
 
-/// Returns whether there was anything.
+/// Remove or flatten all current entries. Returns false if the directory was already empty.
 fn _clear_once(top: libc::c_int, moved: &mut u64) -> Result<bool> {
     let names = _names(top)?;
     defer names.free();
@@ -42,7 +43,7 @@ fn _clear_directory(top: libc::c_int, name: &libc::c_char, moved: &mut u64) -> R
     if libc::unlinkat(top, name, libc::AT_REMOVEDIR) == 0 {
         return Result::ok(());
     }
-    // (It is the same user's, but may not have the permissions.)
+    // The directory has the same owner as the runner, but may lack the necessary permissions.
     sandbox::check(libc::fchmodat(top, name, 0o700, 0))?;
     let dir = sandbox::check(libc::openat(
         top, name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC
@@ -54,13 +55,14 @@ fn _clear_directory(top: libc::c_int, name: &libc::c_char, moved: &mut u64) -> R
     for name in names {
         let c_name = CString::from_raw(name);
         if libc::unlinkat(dir, name, 0) != 0 && libc::unlinkat(dir, name, libc::AT_REMOVEDIR) != 0 {
-            // To move a directory, it has to be writable too.
+            // Moving a directory requires write permission on the directory itself.
             libc::fchmodat(dir, name, 0o700, 0);
             *moved += 1;
             let new_name = format!(".removed-{}\0", *moved).unwrap();
             let ret = libc::renameat(dir, name, top, new_name[..].as_ptr() as &libc::c_char);
             new_name.free();
-            // (If there is something of this name already, it is gone the next time.)
+            // `ENOTEMPTY` means that the program created a directory with the same name. That one
+            // is removed in this pass or the next, after which moving succeeds.
             if ret != 0 && Error::from_errno().as_errno() != Option::some(libc::ENOTEMPTY) {
                 c_name.free();
                 return Result::err(Error::from_errno());
@@ -72,7 +74,7 @@ fn _clear_directory(top: libc::c_int, name: &libc::c_char, moved: &mut u64) -> R
     Result::ok(())
 }
 
-/// The names of all entries of a directory, to be freed by the caller
+/// List the names of all directory entries. The result must be freed by the caller.
 fn _names(dir: libc::c_int) -> Result<Vector<&libc::c_char>> {
     let fd = sandbox::check(libc::openat(dir, ".\0".as_ptr() as &libc::c_char, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC))?;
     let stream = libc::fdopendir(fd);
@@ -97,9 +99,10 @@ fn _names(dir: libc::c_int) -> Result<Vector<&libc::c_char>> {
     Result::ok(names)
 }
 
-/// Read a file, up to a number of bytes.
+/// Read a file, up to `limit` bytes.
 ///
-/// It could be a link or a pipe instead by now, so those are not opened.
+/// The file is written by an untrusted process, which may have replaced it with a symbolic link or
+/// a named pipe. Links are rejected, and opening a pipe does not block.
 fn read(path: &[u8], limit: usize) -> Result<StringBuf> {
     let c_path = CString::from_slice(path);
     defer c_path.free();
@@ -135,11 +138,11 @@ mod tests {
         defer c_dir.free();
         let fd = libc::open(c_dir.ptr, libc::O_RDONLY);
 
-        // Much deeper than the longest possible path, and without permissions
+        // Exceed `PATH_MAX`, and remove all permissions
         let current = fd;
         for depth in 0..3000 {
             if libc::mkdirat(current, "nested-directory\0".as_ptr() as &libc::c_char, 0o700) != 0 {
-                // AppArmor has a limit of its own, which is more than what a path can have otherwise.
+                // AppArmor limits the path length as well, but only beyond `PATH_MAX`.
                 assert!(Error::from_errno().as_errno() == Option::some(libc::ENAMETOOLONG));
                 assert!(depth * "nested-directory/".len() as i32 > libc::PATH_MAX);
                 break;

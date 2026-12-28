@@ -1,4 +1,5 @@
-//! The machine has no network, but it can talk to itself.
+//! A TCP server and client in one program. Only loopback connections are
+//! possible in the playground.
 
 use std::fmt::{char, write, writeln};
 use std::io::{Error, lines, read_line};
@@ -6,7 +7,7 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, buffered};
 use std::string::{StringBuf, to_upper};
 use std::thread::spawn;
 
-/// Sends back every line, louder
+/// Sends each line back in uppercase.
 fn serve(listener: &TcpListener) -> Result<(), Error> {
     let (socket, address) = listener.accept()?;
     defer socket.close();
@@ -30,7 +31,7 @@ fn serve(listener: &TcpListener) -> Result<(), Error> {
 }
 
 fn main() -> Result<(), Error> {
-    // Port 0 is any that is free.
+    // Port 0 selects any available port.
     let listener = TcpListener::bind(&SocketAddr::parse("127.0.0.1:0").unwrap())?;
     defer listener.close();
     let server = spawn(|&listener| -> Result<(), Error> { serve(&listener) });

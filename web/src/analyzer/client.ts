@@ -1,7 +1,7 @@
 import type { Methods } from "./types";
 import type { Request, Response } from "./worker";
 
-/** How long the worker can take before something must be wrong, in milliseconds */
+/** Timeout for a single request, in milliseconds, after which the worker is assumed to hang */
 const PATIENCE = 8000;
 
 interface Pending {
@@ -9,7 +9,7 @@ interface Pending {
   reject(error: Error): void;
 }
 
-/** Talks to the worker with the compiler's front end */
+/** Client for the worker that runs the analyzer */
 export class Analyzer {
   private worker?: Worker;
   private pending = new Map<number, Pending>();
@@ -17,9 +17,9 @@ export class Analyzer {
   private timer?: number;
   private failures = 0;
 
-  /** Whether it has loaded and works */
+  /** Whether the analyzer has loaded and is ready for requests */
   isReady = false;
-  /** Whether there is no point in asking it anything */
+  /** Whether the analyzer has failed repeatedly and is disabled */
   isBroken = false;
 
   constructor(private readonly onChange: () => void) {
@@ -51,7 +51,10 @@ export class Analyzer {
     );
   }
 
-  /** Something can be too much for it, and it cannot be interrupted. */
+  /**
+   * Restart the worker after a crash or timeout. A running analysis cannot be interrupted
+   * otherwise.
+   */
   private restart(): void {
     this.worker?.terminate();
     const pending = [...this.pending.values()];

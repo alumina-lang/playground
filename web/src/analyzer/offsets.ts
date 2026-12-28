@@ -1,8 +1,11 @@
-/** A text, with its positions in UTF-8 (which the compiler counts in) and UTF-16 (JavaScript) */
+/**
+ * Converts between UTF-8 offsets, which the compiler uses, and UTF-16 offsets, which JavaScript
+ * uses
+ */
 export class Text {
   readonly bytes: Uint8Array<ArrayBuffer>;
   private readonly isAscii: boolean;
-  /** The UTF-8 position of each UTF-16 one */
+  /** UTF-8 offset for each UTF-16 offset */
   private byteOffsets?: Uint32Array;
   private lineStarts?: number[];
 
@@ -21,7 +24,8 @@ export class Text {
         if (code < 0x80) byte += 1;
         else if (code < 0x800) byte += 2;
         else if (code >= 0xd800 && code < 0xdc00 && i + 1 < this.text.length) {
-          // A pair: four bytes. (Its second half is no position of its own.)
+          // A surrogate pair is 4 bytes in UTF-8. The offset between its halves is not a valid
+          // position, so map it to the start.
           offsets[++i] = byte;
           byte += 4;
         } else byte += 3;
@@ -49,7 +53,10 @@ export class Text {
     return low;
   }
 
-  /** The position of a line and a column as the compiler prints them: from 1, the column in bytes */
+  /**
+   * Convert a position as reported in diagnostics. Lines and columns start at 1, and columns are
+   * counted in bytes.
+   */
   fromLineColumn(line: number, column: number): number {
     if (!this.lineStarts) {
       this.lineStarts = [0];

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Write what was committed in ./alumina, on top of the pinned commit, to patches/.
+# Export all commits in ./alumina on top of the pinned commit to patches/.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 . "$root/scripts/versions.env"

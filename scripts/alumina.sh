@@ -1,13 +1,16 @@
 #!/bin/sh
-# Get Alumina at the commit that is pinned in versions.env, with the changes in patches/, into a
-# directory (`alumina` by default). One that is there already is left alone.
+# Clone Alumina at the commit pinned in versions.env and apply the patches from patches/.
+#
+#   scripts/alumina.sh [directory]
+#
+# The default directory is ./alumina. If the directory already exists, it is not modified.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 . "$root/scripts/versions.env"
 dir=${1:-$root/alumina}
 
 if [ -e "$dir/Makefile" ]; then
-    echo "$dir is there already (remove it to get it again)"
+    echo "$dir already exists (remove it to clone again)"
     exit 0
 fi
 git init -q "$dir"

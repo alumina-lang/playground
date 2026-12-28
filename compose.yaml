@@ -1,8 +1,8 @@
-# The playground on this machine, on http://localhost:8080:
+# Runs the playground locally on http://localhost:8080:
 #
 #   docker compose up --build
 #
-# The first time, this builds the compiler, which takes a few minutes.
+# The first build compiles aluminac and takes a few minutes.
 
 name: alumina-playground
 
@@ -20,14 +20,13 @@ services:
     networks: [runners, outside]
     environment:
       PLAYGROUND_RUNNER_HOST: runner
-      # (compose.s3.yaml has S3 instead.)
+      # Use compose.s3.yaml to store shares in S3 instead.
       PLAYGROUND_SHARES_DIR: /shares
       PLAYGROUND_RUNS_PER_MINUTE: "600"
     tmpfs: ["/shares:uid=47632,mode=0700"]
     depends_on: [runner]
 
-  # The same restrictions as in Kubernetes (see deploy/base/runner.yaml). It needs no privileges, and
-  # would not know what to do with them.
+  # Uses the same restrictions as in Kubernetes (see deploy/base/runner.yaml).
   runner:
     build:
       context: .
@@ -49,7 +48,7 @@ services:
       replicas: 2
 
 networks:
-  # (There is no way out of this one.)
+  # No external connectivity
   runners:
     internal: true
   outside:

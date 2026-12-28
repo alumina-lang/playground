@@ -1,4 +1,4 @@
-//! Accepting connections, each of which gets a thread
+//! Accept loop that handles each connection in its own thread
 
 use std::io::{Error, Result};
 use std::string::StringBuf;
@@ -14,9 +14,9 @@ extern "C" fn inet_ntop(
 
 struct Settings {
     limits: Limits,
-    /// How many connections there can be at the same time. More have to wait.
+    /// Maximum number of concurrent connections. Further connections wait in the listen backlog.
     max_connections: i32,
-    /// The size of the stack of each thread, in bytes
+    /// Stack size of each connection thread, in bytes
     stack_size: usize,
 }
 
@@ -26,12 +26,13 @@ impl Settings {
     }
 }
 
-/// Listen on a port, on all addresses.
+/// Listen on a TCP port on all interfaces.
 fn listen(port: u16) -> Result<libc::c_int> {
     let one: libc::c_int = 1;
     let zero: libc::c_int = 0;
 
-    // This takes IPv4 connections too. If the system has no IPv6, there is only IPv4.
+    // Use a dual-stack socket that accepts both IPv6 and IPv4, and fall back to IPv4 if IPv6 is not
+    // available.
     let fd = libc::socket(libc::AF_INET6, libc::SOCK_STREAM, 0);
     if fd >= 0 {
         libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, &one as &void, 4);
@@ -63,9 +64,9 @@ fn listen(port: u16) -> Result<libc::c_int> {
     Result::ok(fd)
 }
 
-/// Accept connections for as long as `listener` is open, and have `handler` respond to each request.
+/// Accept connections until `listener` is closed, and call `handler` for each request.
 ///
-/// A handler that does not respond is one that has failed.
+/// If the handler returns without sending a response, the client receives status 500.
 fn serve<F: Fn(&Request, &mut Connection)>(listener: libc::c_int, settings: Settings, handler: F) {
     let active: Atomic<i32> = Atomic::new(0);
 
@@ -82,7 +83,8 @@ fn serve<F: Fn(&Request, &mut Connection)>(listener: libc::c_int, settings: Sett
             if errno == Option::some(libc::EBADF) || errno == Option::some(libc::EINVAL) {
                 break;
             }
-            // (Such as too many open files, or a client that is gone already)
+            // Transient error, such as too many open files or a connection that was aborted before
+            // it was accepted
             std::thread::sleep(std::time::Duration::from_millis(20));
             continue;
         }
@@ -105,7 +107,7 @@ fn serve<F: Fn(&Request, &mut Connection)>(listener: libc::c_int, settings: Sett
     }
 }
 
-/// Respond to all requests on a connection.
+/// Handle all requests on a connection, then close it.
 fn handle<F: Fn(&Request, &mut Connection)>(connection: &mut Connection, handler: F) {
     loop {
         let request = connection.next_request();
@@ -122,7 +124,7 @@ fn handle<F: Fn(&Request, &mut Connection)>(connection: &mut Connection, handler
     connection.free();
 }
 
-/// The IP address of a client. IPv4 addresses look like that, even if they came in over IPv6.
+/// Format the IP address of a client. IPv4-mapped IPv6 addresses are formatted as IPv4.
 fn _peer_name(address: &libc::sockaddr_storage) -> StringBuf {
     let buf: [u8; 64];
     let text = &buf[0] as &mut libc::c_char;

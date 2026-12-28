@@ -3,7 +3,8 @@ kind: Ingress
 metadata:
   name: web
   annotations:
-    # A program can wait for input for up to three minutes. (This is for ingress-nginx.)
+    # Interactive programs can keep a connection open for up to 3 minutes. This annotation is
+    # specific to ingress-nginx.
     nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
 spec:
   rules:

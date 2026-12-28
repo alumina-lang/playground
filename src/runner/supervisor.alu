@@ -1,7 +1,7 @@
-//! Watching over all processes of a run until they are gone
+//! Supervises all processes of a run and enforces its limits
 //!
-//! The supervisor is a single thread that never waits for anything but the next event, so whatever a
-//! program does, its limits are enforced.
+//! The supervisor is a single-threaded event loop. It uses non-blocking I/O and checks limits at a
+//! fixed interval, so a program cannot delay enforcement.
 
 use std::io::Result;
 use std::string::StringBuf;
@@ -16,23 +16,23 @@ use runner::processes;
 use runner::processes::Usage;
 use runner::spawn::{Child, Streams};
 
-/// Limits of all processes of a run together
+/// Limits for all processes of a run combined
 struct Limits {
-    /// Seconds from the start, or from the last time that the user has typed something
+    /// Idle timeout in seconds, which restarts whenever the user types something
     seconds: f64,
-    /// Seconds from the start, in any case
+    /// Total timeout in seconds
     max_seconds: f64,
     cpu_seconds: f64,
     memory: u64,
     tasks: u64,
-    /// Bytes of output
+    /// Maximum output size in bytes
     output: u64,
 }
 
-/// Why a run was ended before the program did so itself
+/// The reason why the supervisor ended a run
 enum Reason {
     None,
-    /// The user is gone, or has pressed the button.
+    /// Stopped by the user, by a closed connection, or because the runner is shutting down
     Stopped,
     Time,
     CpuTime,
@@ -54,20 +54,21 @@ impl Reason {
 }
 
 struct Outcome {
-    /// Of the first process
+    /// Exit status of the initial process
     status: std::process::ExitStatus,
     reason: Reason,
     seconds: f64,
     cpu_seconds: f64,
-    /// The most memory that was used at the same time, in bytes
+    /// Peak memory usage in bytes
     peak_memory: u64,
 }
 
-/// Input that the program did not read yet is limited to this many bytes.
+/// Maximum amount of buffered input that the program has not read yet, in bytes. Further input is
+/// discarded.
 const MAX_INPUT: usize = 65536;
-/// Output is not read while more than this waits to be sent.
+/// Stop reading output while more than this many bytes are waiting to be sent to the client.
 const MAX_PENDING: usize = 262144;
-/// How often limits are checked, in milliseconds
+/// Interval between limit checks, in milliseconds
 const INTERVAL: i32 = 5;
 
 struct Supervisor {
@@ -75,12 +76,12 @@ struct Supervisor {
     client: &mut Channel,
     child: &mut Child,
     limits: Limits,
-    /// Where output goes if it is not sent to the client right away
+    /// If set, output is collected here instead of being sent to the client.
     collected: Option<&mut StringBuf>,
     network: Loopback,
 
-    /// What the user has typed that the program did not get yet. The user can be faster than the
-    /// compiler, so this outlasts it.
+    /// Input that has not been written to the program yet. It is owned by the caller, because input
+    /// that arrives during compilation must be kept for the program.
     _input: &mut StringBuf,
     _takes_input: bool,
     _output_bytes: u64,
@@ -129,11 +130,11 @@ impl Supervisor {
         self.network.free();
     }
 
-    /// Go on until the program ends, or has to. After this, all processes are gone.
+    /// Run until the program exits or exceeds a limit. All processes are gone when this returns.
     fn run(self: &mut Supervisor) -> Outcome {
         let usage = Usage { memory: 0, cpu_micros: 0, tasks: 0 };
 
-        // (Some may have arrived together with the request.)
+        // Process messages that arrived together with the request, which `poll` would not report.
         self._handle_messages();
         while self._status.is_none() && self._reason == Reason::None {
             self._wait_for_events();
@@ -146,8 +147,8 @@ impl Supervisor {
         }
         let seconds = self._started.elapsed().total_secs();
 
-        // What the program started in the background ends with it. After this, no one can write to
-        // the terminal any more, so that what is there is all.
+        // Kill any remaining background processes. Afterwards, nothing can write to the terminal
+        // anymore, so the remaining output can be read until the end.
         let status = processes::kill_all(self.child.pid);
         if self._status.is_none() {
             self._status = status;
@@ -178,7 +179,7 @@ impl Supervisor {
         let client_events = libc::POLLIN as i32;
         if self.client.pending() > 0 { client_events |= libc::POLLOUT as i32; }
 
-        // (Negative file descriptors are ignored.)
+        // `poll` ignores negative file descriptors.
         let listener_fd = if self.child.listener.is_some() { self.child.listener.unwrap().fd } else { -1 };
         let polls = [
             libc::pollfd { fd: self.client.fd, events: client_events as i16, revents: 0 },
@@ -207,7 +208,7 @@ impl Supervisor {
         if polls[2].revents & libc::POLLIN != 0 {
             self._handle_system_call();
         } else if polls[2].revents != 0 {
-            // All processes that had the filter are gone.
+            // `POLLHUP` means that all processes with the filter have exited.
             self.child.listener._inner.close();
             self.child.listener = Option::none();
         }
@@ -284,12 +285,12 @@ impl Supervisor {
         }
     }
 
-    /// Returns whether there could be more.
+    /// Read some output. Returns false if there is currently none left.
     fn _read_output(self: &mut Supervisor) -> bool {
         let buf: [u8; 32768];
         let n = libc::read(self.child.stream, &buf[0] as &mut void, buf.len());
         if n <= 0 {
-            // (For a terminal, it is an error if nobody has the other side open any more.)
+            // Reading from a pseudoterminal fails with `EIO` once all processes have closed it.
             let errno = std::io::Error::from_errno().as_errno();
             if n == 0 || errno != Option::some(libc::EAGAIN) {
                 self._output_open = false;
@@ -324,8 +325,9 @@ impl Supervisor {
         if Loopback::handles(notification.call) {
             self.network.handle(&listener, &notification);
         } else {
-            // A new process or thread. It is fine to let the kernel do it: nothing but the number of
-            // those that there are already matters.
+            // Creating a process or thread. It is safe to let the kernel execute the call, because
+            // the decision only depends on the number of running tasks and not on the call's
+            // arguments.
             let tasks = Usage::now().since(&self._usage).tasks;
             if tasks < self.limits.tasks {
                 listener.proceed(&notification);
@@ -335,7 +337,7 @@ impl Supervisor {
         }
     }
 
-    /// Collect all processes that have ended.
+    /// Reap all processes that have exited.
     fn _reap(self: &mut Supervisor) {
         loop {
             let status: libc::c_int;

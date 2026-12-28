@@ -1,4 +1,4 @@
-/* In the style of the documentation: Fira Sans on light gray, and Source Code Pro for code */
+/* Design matches the documentation site: Fira Sans on light gray, and Source Code Pro for code */
 
 :root {
   color-scheme: light;
@@ -54,7 +54,7 @@
   }
 }
 
-/* (The same again, as there is no way to say "or".) */
+/* Same as above. CSS cannot combine a media query and a selector in one rule. */
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bar: #26282b;
@@ -134,7 +134,7 @@ kbd {
   flex: 1;
 }
 
-/* -- Buttons and fields -- */
+/* -- Buttons and form fields -- */
 
 button,
 .button {
@@ -228,7 +228,7 @@ input[type="checkbox"] {
   accent-color: var(--accent);
 }
 
-/* -- The bar at the top -- */
+/* -- Toolbar -- */
 
 #bar {
   display: flex;
@@ -616,7 +616,7 @@ input[type="checkbox"] {
   opacity: 0.55;
 }
 
-/* -- The bar at the bottom -- */
+/* -- Status bar -- */
 
 #status {
   flex: none;
@@ -683,7 +683,7 @@ input[type="checkbox"] {
   color: var(--warning);
 }
 
-/* -- Menus, dialogs and messages -- */
+/* -- Menus, dialogs, and notifications -- */
 
 .menu {
   position: fixed;
@@ -906,7 +906,7 @@ dialog.examples {
   }
 }
 
-/* -- Small screens: one thing at a time -- */
+/* -- Small screens: single pane with tabs -- */
 
 #mobile-views,
 #keys {
@@ -978,7 +978,7 @@ dialog.examples {
     font: 15px var(--mono);
   }
 
-  /* While somebody types, the keyboard takes enough of the screen. */
+  /* Save space while the on-screen keyboard is open. */
   body:has(#keys:not([hidden])) #mobile-views,
   body:has(#keys:not([hidden])) #status-version {
     display: none;
@@ -1029,7 +1029,7 @@ dialog.examples {
   }
 }
 
-/* Without a keyboard, there are no shortcuts. */
+/* Hide keyboard shortcuts on touch devices. */
 @media (hover: none) {
   .menu kbd {
     display: none;
