@@ -334,6 +334,15 @@ impl Web {
         }
         let document = document.unwrap();
         defer document.free();
+        if web::shares::is_old_id(id) {
+            let converted = web::shares::convert_old(document[..]);
+            if converted.is_none() {
+                _respond_error(connection, 404, "There is no such program.");
+                return;
+            }
+            document.free();
+            document = converted.unwrap();
+        }
         connection.set_header("Cache-Control", "public, max-age=31536000, immutable");
         connection.respond(200, JSON, document[..]);
     }

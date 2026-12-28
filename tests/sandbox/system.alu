@@ -17,13 +17,13 @@ fn errno() -> i32 {
 }
 
 fn can_read(path: &[u8]) -> bool {
-    let file = File::open(Path::new(path));
-    if file.is_err() { return false; }
-    let file = file.unwrap();
-    defer file.close();
+    let name = format!("{}\0", path).unwrap();
+    let fd = libc::open(name[..].as_ptr() as &libc::c_char, libc::O_RDONLY | libc::O_NONBLOCK);
+    if fd < 0 { return false; }
+    defer libc::close(fd);
     let byte: [u8; 1];
     // (Some files in /proc can be opened, but not read.)
-    libc::read(file.as_fd().value, &byte[0] as &mut void, 1) >= 0 || errno() == libc::EISDIR
+    libc::read(fd, &byte[0] as &mut void, 1) >= 0 || errno() == libc::EISDIR || errno() == libc::EAGAIN
 }
 
 fn can_write(path: &[u8]) -> bool {

@@ -16,7 +16,8 @@ services:
 
   s3:
     image: versity/versitygw:latest
-    networks: [runners]
+    networks: [runners, outside]
+    ports: ["127.0.0.1:7070:7070"]
     environment:
       ROOT_ACCESS_KEY: development
       ROOT_SECRET_KEY: development

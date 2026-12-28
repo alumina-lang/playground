@@ -557,7 +557,8 @@ async function openFirst(): Promise<void> {
   const parameters = new URLSearchParams(location.search);
   const code = parameters.get("q") ?? parameters.get("code");
   const example = findExample(parameters.get("example") ?? "");
-  const id = /^\/s\/(\w+)$/.exec(location.pathname)?.[1];
+  // (The playground before this one had links with ?code=.)
+  const id = /^\/s\/(\w+)$/.exec(location.pathname)?.[1] ?? /^[0-9a-f]{16}$/.exec(parameters.get("code") ?? "")?.[0];
   if (id) {
     try {
       await openShare(id);

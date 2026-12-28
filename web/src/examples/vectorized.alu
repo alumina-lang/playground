@@ -21,15 +21,10 @@ fn dot(a: &[i32], b: &[i32]) -> i32 {
         .reduce(0, |x: i32, y: i32| -> i32 { x + y })
 }
 
-/// Counts the bits one by one. The processor knows an instruction for it.
+/// Two shifts and an "or". The processor has a single instruction for that.
 #[export]
-fn count_ones(x: u64) -> u32 {
-    let count = 0u32;
-    while x != 0 {
-        x &= x - 1;
-        count += 1;
-    }
-    count
+fn rotate(x: u64) -> u64 {
+    (x << 13) | (x >> 51)
 }
 
 /// A division, without a division
@@ -50,7 +45,7 @@ const FACTORIAL: u64 = {
 fn main() {
     println!("{}", sum_below(101));
     println!("{}", dot(&[1, 2, 3], &[4, 5, 6]));
-    println!("{}", count_ones(255));
+    println!("{}", rotate(1));
     println!("{}", divide_by_ten(1234));
     println!("{}", FACTORIAL);
 }

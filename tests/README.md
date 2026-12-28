@@ -13,4 +13,6 @@ uv run tests/e2e.py --url http://localhost:8081   # somewhere else
 
 **[sandbox/](sandbox)** are the programs that try to get out. They are part of the above (`sandbox`), but they are ordinary programs, so they can be pasted into any playground. Each line of their output is something that was tried.
 
+**[fuzz.py](fuzz.py)** sends broken HTTP requests and WebSocket frames, thousands a second, and sees whether the server minds.
+
 **[sigv4.py](sigv4.py)** compares the signatures of `libraries/s3` with those of botocore.

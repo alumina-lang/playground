@@ -40,7 +40,7 @@ Before a program starts, its process gives up, in this order, what it could do. 
 
 **seccomp** allows a list of system calls, and everything else fails: no `ptrace`, `bpf`, `io_uring`, `userfaultfd`, `perf_event_open`, `keyctl`, `mount`, no namespaces (which is where most ways out of containers begin), no priority-inheriting futexes, and only the harmless `ioctl`s, `prctl`s and socket options. This is much stricter than what container runtimes do by default, and does not rely on that being there.
 
-**Landlock** has a list of files that can be opened: `/usr`, `/work`, `/tmp`, and single files that programs expect in `/etc`, `/dev` and `/proc`. A runner does not start on a kernel without it (Linux 5.13), unless it is told to.
+**Landlock** has a list of files that can be opened: `/usr`, `/work`, `/tmp`, and single files that programs expect in `/etc`, `/dev` and `/proc`. A runner does not start on a kernel without it (Linux 5.13), unless it is told to. Without it, the network and everything else is still closed, but programs can read what an unprivileged user in the container can: more of `/proc`, `/sys`, `/etc/resolv.conf`. That says something about the node, and there is nothing secret in it.
 
 **Resource limits** are for single processes. All processes of a run together are the business of the supervisor, which looks every 5 ms at how much memory and processor time they use, how many there are, how much they print, and how long it takes. The compiler has the same.
 

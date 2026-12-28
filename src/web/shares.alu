@@ -5,6 +5,7 @@
 
 use std::string::StringBuf;
 use std::fmt::format;
+use std::option::try;
 use std::fs::{File, Path, create_directory, exists, rename};
 use json::JsonValue;
 use json::builder::object;
@@ -19,6 +20,8 @@ struct Store {
     _bucket: s3::Bucket,
     /// What all names in the bucket start with
     _prefix: &[u8],
+    /// The same for what the playground before this one has left there
+    _old_prefix: &[u8],
 }
 
 impl Store {
@@ -39,6 +42,7 @@ impl Store {
             _directory: if bucket.name.len() == 0 { directory } else { "" },
             _bucket: bucket,
             _prefix: config::string("PLAYGROUND_S3_PREFIX", "shares/"),
+            _old_prefix: config::string("PLAYGROUND_S3_OLD_PREFIX", "shared/"),
         })
     }
 
@@ -73,7 +77,11 @@ impl Store {
             return Result::ok(File::read_to_string(Path::new(path[..])).get());
         }
 
-        let key = format!("{}{}.json", self._prefix, id).unwrap();
+        let key = if is_old_id(id) {
+            format!("{}{}", self._old_prefix, id).unwrap()
+        } else {
+            format!("{}{}.json", self._prefix, id).unwrap()
+        };
         defer key.free();
         let result = self._bucket.get(key[..]);
         if result.is_err() {
@@ -117,7 +125,29 @@ fn share_id(document: &[u8]) -> StringBuf {
 }
 
 fn is_id(text: &[u8]) -> bool {
-    text.len() == ID_LENGTH && text.iter().all(|c: u8| -> bool { std::string::is_alphanumeric(c) })
+    (text.len() == ID_LENGTH && text.iter().all(|c: u8| -> bool { std::string::is_alphanumeric(c) }))
+        || is_old_id(text)
+}
+
+/// Whether this is an ID from the playground before this one. Links to it still work.
+fn is_old_id(text: &[u8]) -> bool {
+    text.len() == 16 && text.iter().all(|c: u8| -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') })
+}
+
+/// Make a document out of what the playground before this one has stored.
+///
+/// It has let anybody store any output with a program, so that is left out.
+fn convert_old(document: &[u8]) -> Option<StringBuf> {
+    let old = JsonValue::parse(document).get()?;
+    defer old.free();
+    if old.as_object().is_none() {
+        return Option::none();
+    }
+    let request = object!(("source", runner::string_field(&old, "code", "")));
+    defer request.free();
+    let job = web::jobs::canonical(&request)?;
+    defer job.free();
+    web::share_document(&job, Option::none(), "").get()
 }
 
 #[cfg(test)]
@@ -130,5 +160,20 @@ mod tests {
         assert_ne!(id, share_id("{ }"));
         assert!(!is_id("../../../etc"));
         assert!(!is_id("abc"));
+    }
+
+    #[test]
+    fn test_old() {
+        assert!(is_id("0123456789abcdef"));
+        assert!(!is_id("0123456789ABCDEF"));
+
+        let document = convert_old("{\"code\":\"fn main() {}\",\"result\":{\"stdout\":\"x\"}}").unwrap();
+        defer document.free();
+        assert_eq!(
+            document[..] as &[u8],
+            "{\"version\":1,\"source\":\"fn main() {}\",\"action\":\"run\",\"opt\":\"0\",\"debug\":true,\"library\":false,\"args\":[]}"
+        );
+        assert!(convert_old("[]").is_none());
+        assert!(convert_old("{").is_none());
     }
 }

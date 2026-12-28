@@ -23,7 +23,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/aluminac/target.alu             |  34 ++-
  sysroot/libc/bindings.alu           |   1 +
  sysroot/libc/mod.alu                | 124 ++++++-----
- sysroot/libc/wasi.alu               | 324 ++++++++++++++++++++++++++++
+ sysroot/libc/wasi.alu               | 323 ++++++++++++++++++++++++++++
  sysroot/std/fs/mod.alu              |   2 +-
  sysroot/std/fs/unix.alu             |  28 +--
  sysroot/std/io/mod.alu              |   6 +-
@@ -34,7 +34,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  sysroot/std/panicking.alu           |   3 +
  sysroot/std/process/unix.alu        |   1 +
  sysroot/std/random/mod.alu          |   2 +-
- sysroot/std/runtime/mod.alu         |   5 +-
+ sysroot/std/runtime/mod.alu         |   6 +-
  sysroot/std/runtime/stack_trace.alu |   1 +
  tools/libc-bindgen/src/main.rs      |   1 +
  28 files changed, 541 insertions(+), 120 deletions(-)
@@ -733,17 +733,18 @@ index a0185c64..17d8fdc3 100644
      #[test]
 diff --git a/sysroot/libc/wasi.alu b/sysroot/libc/wasi.alu
 new file mode 100644
-index 00000000..d52fc1df
+index 00000000..467e6732
 --- /dev/null
 +++ b/sysroot/libc/wasi.alu
-@@ -0,0 +1,324 @@
+@@ -0,0 +1,323 @@
 +#![cfg(target_os = "wasi")]
 +#![allow(unused_parameter)]
 +//! Bindings to [wasi-libc](https://github.com/WebAssembly/wasi-libc), for WebAssembly with the
 +//! system interface WASI (`wasm32-wasip1`).
 +//!
 +//! WASI has files, clocks and random numbers, but no processes, signals or (in its first version)
-+//! sockets, so this is much smaller than the bindings for Unix.
++//! sockets, so this is much smaller than the bindings for Unix. The functions for threads are there,
++//! but none can be created, and nothing holds a lock.
 +
 +type c_char = i8;
 +type c_double = f64;
@@ -1039,8 +1040,6 @@ index 00000000..d52fc1df
 +extern "C" fn unlink(c: &c_char) -> c_int;
 +extern "C" fn write(fd: c_int, buf: &c_void, count: size_t) -> ssize_t;
 +
-+// (There are no threads, except on `wasm32-wasip1-threads`: they cannot be created, and nothing
-+// holds a lock.)
 +extern "C" fn pthread_attr_destroy(attr: &mut pthread_attr_t) -> c_int;
 +extern "C" fn pthread_attr_init(attr: &mut pthread_attr_t) -> c_int;
 +extern "C" fn pthread_attr_setdetachstate(attr: &mut pthread_attr_t, state: c_int) -> c_int;
@@ -1287,16 +1286,19 @@ index 6f3beaed..28dd7a2f 100644
      }
  
 diff --git a/sysroot/std/runtime/mod.alu b/sysroot/std/runtime/mod.alu
-index 67cb474f..7b92a677 100644
+index 67cb474f..e06f0397 100644
 --- a/sysroot/std/runtime/mod.alu
 +++ b/sysroot/std/runtime/mod.alu
-@@ -430,7 +430,10 @@ mod internal {
+@@ -428,9 +428,13 @@ mod internal {
+         ///
+         /// It converts the `argc` and `argv` arguments to a slice of strings, initializes the main thread
          /// associated data (if threading is enabled) and then invokes the user-defined `main` function.
++        ///
++        /// In WebAssembly, a caller has to have the right signature, so clang has a name of its own for a
++        /// `main` that takes arguments.
          #[export]
          #[cfg_attr(target_os="macos", link_name("_main"))]
 -        #[cfg_attr(not(target_os="macos"), link_name("main"))]
-+        // (What clang calls a `main` that takes arguments there, as the caller's signature
-+        // must be that of the function.)
 +        #[cfg_attr(target_os="wasi", link_name("__main_argc_argv"))]
 +        #[cfg_attr(not(any(target_os="macos", target_os="wasi")), link_name("main"))]
          #[lang(entrypoint_glue)]

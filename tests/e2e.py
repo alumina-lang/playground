@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["websockets==16.0"]
+# dependencies = ["websockets==16.0", "boto3==1.42.20"]
 # ///
 """Tests of a whole playground, wherever it runs: what works, what must not, and what is too much.
 
@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import boto3
+import botocore.exceptions
 import websockets
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -240,6 +242,24 @@ async def shares():
     assert status == 400, (status, body)
 
 
+@test
+async def old_shares():
+    """Links that the playground before this one has made. (This needs compose.s3.yaml.)"""
+    key = "shared/0123456789abcdef"
+    try:
+        client = boto3.client(
+            "s3", endpoint_url=arguments.s3, region_name="us-east-1",
+            aws_access_key_id="development", aws_secret_access_key="development",
+        )
+        client.put_object(Bucket="playground", Key=key, Body=json.dumps({"code": "fn main() {}", "result": {"stdout": "x"}}))
+    except botocore.exceptions.EndpointConnectionError:
+        print("(there is no S3 server)")
+        return
+    status, body = request("GET", "/api/shares/0123456789abcdef")
+    assert status == 200 and json.loads(body)["source"] == "fn main() {}" and b"result" not in body, body
+    assert request("GET", "/api/shares/0123456789abcdee")[0] == 404
+
+
 # -- What must not --
 
 
@@ -399,10 +419,11 @@ async def bad_websockets():
 
 
 async def main():
-    global url
+    global url, arguments
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default=url)
     parser.add_argument("--jobs", type=int, default=2, help="how many programs to run at once")
+    parser.add_argument("--s3", default="http://localhost:7070", help="the S3 server of compose.s3.yaml")
     parser.add_argument("names", nargs="*", metavar="name", help=", ".join(tests))
     arguments = parser.parse_args()
     url = arguments.url.rstrip("/")

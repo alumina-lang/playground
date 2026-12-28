@@ -37,6 +37,8 @@ One bucket, private, and a user that may do this and nothing else:
 
 (`ListBucket` is not for listing anything. Without it, S3 says "forbidden" rather than "not found" for a link that does not exist.) Links are meant to work forever, so think twice before setting an expiration.
 
+Links from the playground before this one (`/?code=…`) keep working if this gets the same bucket: the old ones are in `shared/`, the new ones in `shares/`.
+
 Without `PLAYGROUND_S3_BUCKET`, sharing still works, with the whole program in the link.
 
 ## How many runners
