@@ -141,7 +141,7 @@ mod tests {
             if libc::mkdirat(current, "nested-directory\0".as_ptr() as &libc::c_char, 0o700) != 0 {
                 // AppArmor has a limit of its own, which is more than what a path can have otherwise.
                 assert!(Error::from_errno().as_errno() == Option::some(libc::ENAMETOOLONG));
-                assert!(depth * "nested-directory/".len() as i32 > libc::PATH_MAX as i32);
+                assert!(depth * "nested-directory/".len() as i32 > libc::PATH_MAX);
                 break;
             }
             let next = libc::openat(current, "nested-directory\0".as_ptr() as &libc::c_char, libc::O_RDONLY);
