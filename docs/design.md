@@ -24,7 +24,9 @@ curl -s http://localhost:8080/api/run -H 'Content-Type: application/json' \
 
 **No framework, few dependencies.** The page is an editor (CodeMirror), a terminal (xterm.js), and some buttons.
 
-**Names in the listing.** Assembly and IR are cleaned up on the server, in the runner: only functions from the program, demangled, without directives, with the source line of each line. The compiler's own output has 40 times as much.
+![Assembly next to the program](images/assembly.jpg)
+
+**Names in the listing.** Assembly and IR are cleaned up on the server, in the runner: only functions from the program, demangled, without directives, with the source line of each line. The rest is there with "Show the standard library's functions too".
 
 **Shares are documents with their hash as their name.** Sharing the same thing twice gives the same link, objects never change, and any cache can keep them forever. There is nothing to update or delete, so there are no accounts and no tokens.
 

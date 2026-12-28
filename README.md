@@ -2,7 +2,9 @@
 
 Write, run and take apart [Alumina](https://github.com/alumina-lang/alumina) programs in a browser.
 
-- **It runs programs for real**, on Linux, with a terminal, files, processes, threads, and sockets that reach nothing but the program itself. Interactive programs work, colors work, `top`-like things work.
+![A program and its output](docs/images/output.jpg)
+
+- **It runs programs for real**, on Linux, with a terminal, files, processes, threads, and sockets that reach nothing but the program itself. Interactive programs work, and so do colors.
 - **The editor has the compiler in it.** The front end of `aluminac`, compiled to WebAssembly, runs in the browser: errors as you type, types on hover, completion with documentation, signatures, go to definition (also into the standard library), rename, inlay hints, quick fixes for missing `use`.
 - **Assembly and LLVM IR**, only of what you have written, with matching colors for lines that belong together.
 - **Links to programs**, with what they have printed, if you like. Anonymous, in S3 or anything like it.
@@ -16,7 +18,7 @@ All that runs on the server is written in Alumina, and so is the part of the pag
 docker compose up --build
 ```
 
-and open <http://localhost:8080>. The first build compiles the compiler, a few minutes. Shared programs are gone when it stops; `docker compose -f compose.yaml -f compose.s3.yaml up` keeps them in an S3 server instead (which forgets them too, but in the way that production would not).
+and open <http://localhost:8080>. The first build compiles the compiler, a few minutes. Shared programs are gone when it stops; `docker compose -f compose.yaml -f compose.s3.yaml up` uses an S3 server in place of a directory, as production does.
 
 ## Work on it
 
