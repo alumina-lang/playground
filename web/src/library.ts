@@ -12,7 +12,11 @@ export class Library {
   private path = "";
   private readonly files = find("files");
 
-  constructor(private readonly analyzer: Analyzer, private readonly onClose: () => void) {}
+  constructor(private readonly analyzer: Analyzer, private readonly onClose: () => void) {
+    find("viewer").addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !event.defaultPrevented) this.close();
+    });
+  }
 
   async open({ file, from, to }: Definition): Promise<void> {
     const source = await this.analyzer.ask("source", file!);

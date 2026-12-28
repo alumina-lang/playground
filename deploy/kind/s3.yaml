@@ -1,0 +1,53 @@
+# Forgets everything when it is started again.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3
+spec:
+  selector:
+    matchLabels: {app: s3}
+  template:
+    metadata:
+      labels: {app: s3}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 47633
+        fsGroup: 47633
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: s3
+          image: versity/versitygw:latest
+          command: [sh, -c, "mkdir -p /data/playground && exec versitygw posix --nometa /data"]
+          env:
+            - {name: ROOT_ACCESS_KEY, value: development}
+            - {name: ROOT_SECRET_KEY, value: development}
+          ports: [{name: s3, containerPort: 7070}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes:
+        - {name: data, emptyDir: {medium: Memory, sizeLimit: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: s3
+spec:
+  selector: {app: s3}
+  ports: [{name: s3, port: 7070}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web-to-s3
+spec:
+  podSelector:
+    matchLabels: {app: web}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: s3}}}]
+      ports: [{port: s3}]

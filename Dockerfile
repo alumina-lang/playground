@@ -62,7 +62,12 @@ FROM alumina AS build
 COPY Makefile /src/
 COPY libraries /src/libraries
 COPY src /src/src
-RUN make BUILD=/build all test
+RUN make BUILD=/build all
+
+# The unit tests, which are not a part of building the images, as some need a kernel with Landlock and
+# seccomp, and an emulated one has neither: docker build --target test .
+FROM build AS test
+RUN make BUILD=/build test
 
 # What the page is built with, for `npm run dev` without a toolchain (see README.md)
 FROM scratch AS page-assets

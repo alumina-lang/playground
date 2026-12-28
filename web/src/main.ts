@@ -455,7 +455,9 @@ find("share").onclick = () => {
 async function openShare(id: string): Promise<void> {
   const shared = await getShare(id);
   setText(editor, shared.source);
+  // (This is not a change of the reader's.)
   save.cancel();
+  history.replaceState(null, "", `/s/${id}`);
   preferred = shared.action === "test" ? "test" : "run";
   change({ profile: profileOf(shared), args: shared.action === "run" ? (shared.args ?? []).map(quote).join(" ") : settings.args });
   showProfile();

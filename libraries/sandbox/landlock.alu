@@ -203,8 +203,8 @@ impl Ruleset {
 mod tests {
     use sandbox::tests::in_child;
 
-    fn can_open(path: &libc::c_char, flags: libc::c_int) -> bool {
-        let fd = libc::open(path, flags);
+    fn can_open(path: &u8, flags: libc::c_int) -> bool {
+        let fd = libc::open(path as &libc::c_char, flags);
         if fd >= 0 {
             libc::close(fd);
         }
@@ -221,7 +221,7 @@ mod tests {
             rules.allow_path_if_exists("/there/is/no/such/file", READ).unwrap();
             rules.restrict_self().unwrap();
 
-            if !can_open("/usr".as_ptr(), libc::O_RDONLY) { return 1; }
+            if !can_open("/usr\0".as_ptr(), libc::O_RDONLY) { return 1; }
             if !can_open("/dev/null\0".as_ptr(), libc::O_RDWR) { return 2; }
             if can_open("/etc/passwd\0".as_ptr(), libc::O_RDONLY) { return 3; }
             if can_open("/usr/new\0".as_ptr(), libc::O_WRONLY | libc::O_CREAT) { return 4; }

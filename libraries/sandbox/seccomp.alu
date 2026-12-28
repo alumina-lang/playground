@@ -461,7 +461,7 @@ mod tests {
             send_fd(sockets[1], listener.fd).unwrap();
             listener.close();
 
-            if libc::chdir("/a/path\0".as_ptr()) != -1 || errno() != libc::EXDEV { libc::_exit(1); }
+            if libc::chdir("/a/path\0".as_ptr() as &libc::c_char) != -1 || errno() != libc::EXDEV { libc::_exit(1); }
             let fd = libc::syscall(libc::SYS_getpgid, 0) as libc::c_int;
             let buf: [u8; 5];
             if libc::read(fd, &buf[0] as &mut void, 5) != 5 { libc::_exit(2); }

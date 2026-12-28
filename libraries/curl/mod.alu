@@ -137,7 +137,7 @@ impl Request {
     fn header(self: &mut Request, name: &[u8], value: &[u8]) {
         let text = format!("{}:{}{}\0", name, if value.len() > 0 { " " } else { "" }, value).unwrap();
         defer text.free();
-        self._headers = curl_slist_append(self._headers, text[..].as_ptr());
+        self._headers = curl_slist_append(self._headers, text[..].as_ptr() as &libc::c_char);
     }
 
     /// Set the body. It is not copied, so it has to be there until the request was sent.

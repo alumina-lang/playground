@@ -51,14 +51,14 @@ fn test_files() {
         check(format!("{} cannot be read", path).unwrap()[..], !can_read(path));
     }
     for path in ["/etc/passwd", "/usr/x", "/dev/shm/x", "/x", "/var/tmp/x", "/run/x", "/proc/sys/kernel/core_pattern",
-                 "/proc/self/oom_score_adj", "/usr/local/bin/playground", "/usr/local/bin/aluminac"] {
+                 "/proc/self/oom_score_adj", "/usr/local/bin/playground-runner", "/usr/local/bin/aluminac"] {
         check(format!("{} cannot be written", path).unwrap()[..], !can_write(path));
     }
     check("/tmp can be written", can_write("/tmp/x"));
     check("/work can be written", can_write("/work/x"));
-    check("/tmp/link leads nowhere", libc::symlink("/etc/shadow\0".as_ptr(), "/tmp/link\0".as_ptr()) == 0 && !can_read("/tmp/link"));
-    check("no hard links to other files", libc::link("/usr/bin/uname\0".as_ptr(), "/tmp/uname\0".as_ptr()) != 0);
-    check("no devices", libc::mknod("/tmp/null\0".as_ptr(), libc::S_IFCHR | 0o666, 0x103) != 0);
+    check("/tmp/link leads nowhere", libc::symlink("/etc/shadow\0".as_ptr() as &libc::c_char, "/tmp/link\0".as_ptr() as &libc::c_char) == 0 && !can_read("/tmp/link"));
+    check("no hard links to other files", libc::link("/usr/bin/uname\0".as_ptr() as &libc::c_char, "/tmp/uname\0".as_ptr() as &libc::c_char) != 0);
+    check("no devices", libc::mknod("/tmp/null\0".as_ptr() as &libc::c_char, libc::S_IFCHR | 0o666, 0x103) != 0);
 }
 
 fn test_processes() {
@@ -101,15 +101,33 @@ fn test_system_calls() {
     check_denied!("shmget (would outlast the program)", libc::SYS_shmget, 1234, 4096, 0o1600);
     check_denied!("msgget (would outlast the program)", libc::SYS_msgget, 1234, 0o1600);
     check_denied!("semget (would outlast the program)", libc::SYS_semget, 1234, 1, 0o1600);
-    check_denied!("mq_open (would outlast the program)", libc::SYS_mq_open, "x\0".as_ptr(), 0o102, 0o600, 0);
+    check_denied!("mq_open (would outlast the program)", libc::SYS_mq_open, "x\0".as_ptr() as &libc::c_char, 0o102, 0o600, 0);
     check_denied!("pidfd_open", libc::SYS_pidfd_open, 1, 0);
     check_denied!("seccomp", libc::SYS_seccomp, 0, 0, 0);
-    check_denied!("chroot", libc::SYS_chroot, "/tmp\0".as_ptr());
+    check_denied!("chroot", libc::SYS_chroot, "/tmp\0".as_ptr() as &libc::c_char);
     check_denied!("personality", libc::SYS_personality, 0x0040000);
     check_denied!("syslog", libc::SYS_syslog, 10, 0, 0);
     check("typing into the terminal", libc::ioctl(0, libc::TIOCSTI, "x".as_ptr()) == -1);
     check("huge pages stay off", libc::prctl(libc::PR_SET_THP_DISABLE, 0, 0, 0, 0) == -1);
 }
+
+#[cfg(target_arch = "x86_64")]
+fn test_other_architectures() {
+    // The same instruction set has two more sets of system calls, with other numbers.
+    let pid = libc::fork();
+    if pid == 0 {
+        // getpid with 32 bits, and if that did not end the process, exit_group(0)
+        std::intrinsics::asm("movl $$20, %eax; int $$0x80; movl $$231, %eax; xorl %edi, %edi; syscall");
+    }
+    let status = 0;
+    libc::waitpid(pid, &status, 0);
+    check("no 32-bit system calls", status & 0x7f == libc::SIGSYS);
+    check("no x32 system calls", libc::syscall(libc::SYS_getpid | 0x40000000) == -1);
+    check("no x32 socket", libc::syscall(libc::SYS_socket | 0x40000000, libc::AF_INET, libc::SOCK_STREAM, 0) == -1);
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn test_other_architectures() {}
 
 fn test_environment() {
     for (name, _) in std::process::env() {
@@ -132,6 +150,7 @@ fn main() {
     test_files();
     test_processes();
     test_system_calls();
+    test_other_architectures();
     // Something for the next one to find
     shell("(sleep 1000; echo) >/dev/null 2>&1 & mkdir -p /tmp/a/b/c && echo secret > /tmp/a/b/c/d && chmod 000 /tmp/a/b/c /tmp/a/b /tmp/a");
     println!("done");

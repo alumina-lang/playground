@@ -1,0 +1,33 @@
+# The whole thing in a cluster on this machine:
+#
+#   docker compose build
+#   for i in web runner; do docker tag alumina-playground-$i alumina-playground-$i:local; done
+#   kind create cluster --name playground
+#   kind load docker-image --name playground alumina-playground-web:local alumina-playground-runner:local
+#   kubectl apply -k deploy/kind
+#   kubectl -n alumina-playground port-forward svc/web 8081:80
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: alumina-playground
+resources:
+  - ../base
+  - s3.yaml
+components:
+  - ../components/user-namespaces
+images:
+  - {name: alumina-playground-runner, newTag: local}
+  - {name: alumina-playground-web, newTag: local}
+replicas:
+  - {name: runner, count: 2}
+configMapGenerator:
+  - name: web
+    literals:
+      - PLAYGROUND_RUNS_PER_MINUTE=600
+      - PLAYGROUND_S3_ENDPOINT=http://s3:7070
+      - PLAYGROUND_S3_BUCKET=playground
+secretGenerator:
+  - name: web
+    literals:
+      - PLAYGROUND_SECRET=this-is-only-for-development
+      - PLAYGROUND_S3_ACCESS_KEY=development
+      - PLAYGROUND_S3_SECRET_KEY=development

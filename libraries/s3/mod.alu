@@ -182,7 +182,7 @@ fn timestamp(unix_time: i64) -> [u8; 16] {
     libc::gmtime_r(&time, &tm);
 
     let buf: [u8; 17] = std::mem::zeroed();
-    libc::strftime(&buf[0] as &mut libc::c_char, 17, "%Y%m%dT%H%M%SZ\0".as_ptr(), &tm);
+    libc::strftime(&buf[0] as &mut libc::c_char, 17, "%Y%m%dT%H%M%SZ\0".as_ptr() as &libc::c_char, &tm);
     let result: [u8; 16] = std::mem::zeroed();
     result[..].copy_from_slice(buf[..16]);
     result
