@@ -53,3 +53,7 @@ web/            the page: TypeScript, CodeMirror, xterm.js, no framework
 ```
 
 Why things are the way they are is in [docs/design.md](docs/design.md).
+
+## License
+
+[MIT](LICENSE.md)
