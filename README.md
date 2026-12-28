@@ -1,60 +1,66 @@
 # Alumina Playground
 
-Write, run and take apart [Alumina](https://github.com/alumina-lang/alumina) programs in a browser.
+Write, run, and inspect [Alumina](https://github.com/alumina-lang/alumina) programs in your browser.
 
-![A program and its output](docs/images/output.jpg)
+![Alumina Playground showing a program and its output](docs/images/output.jpg)
 
-- **It runs programs for real**, on Linux, with a terminal, files, processes, threads, and sockets that reach nothing but the program itself. Interactive programs work, and so do colors.
-- **The editor has the compiler in it.** The front end of `aluminac`, compiled to WebAssembly, runs in the browser: errors as you type, types on hover, completion with documentation, signatures, go to definition (also into the standard library), rename, inlay hints, quick fixes for missing `use`.
-- **Assembly and LLVM IR**, only of what you have written, with matching colors for lines that belong together.
-- **Links to programs**, with what they have printed, if you like. Anonymous, in S3 or anything like it.
-- **It needs nothing special from a cluster.** No gVisor, no privileges, nothing to install on nodes, no trust in network policies. [How programs are kept in](docs/security.md) is the interesting part.
+- **Real Linux execution:** Programs run natively on Linux with a full PTY terminal (supporting interactive input and ANSI colors), a writable scratch filesystem, processes, threads, and loopback-only sockets.
+- **In-browser language intelligence:** The `aluminac` frontend is compiled to WebAssembly and runs directly in the browser, providing live diagnostics, hover types, autocompletion with docs, signature help, go-to-definition (including into `std`), rename, inlay type hints, and quick fixes for missing `use` imports.
+- **Assembly and LLVM IR:** Inspect compiler output filtered to user code, with source-line color mapping between editor lines and generated instructions.
+- **Shareable links:** Share programs (optionally including their verified output) via anonymous content-addressed links backed by S3-compatible storage.
+- **Zero cluster prerequisites:** Runs in standard unprivileged Kubernetes pods with no gVisor, no privileged containers, no node setup, and no reliance on `NetworkPolicy`. See [docs/security.md](docs/security.md) for how the sandbox works.
 
-All that runs on the server is written in Alumina, and so is the part of the page that understands programs.
+Both backend services and the WebAssembly analyzer are written in Alumina.
 
-## Run it
+## Running locally
 
 ```sh
 docker compose up --build
 ```
 
-and open <http://localhost:8080>. The first build compiles the compiler, a few minutes. Shared programs are gone when it stops; `docker compose -f compose.yaml -f compose.s3.yaml up` uses an S3 server in place of a directory, as production does.
+Then open <http://localhost:8080>. The first build compiles `aluminac` and takes a few minutes.
 
-## Work on it
+By default, shares are stored in a temporary directory that is discarded when the container stops. To test with an S3-compatible backend (matching production), run:
 
-| | |
+```sh
+docker compose -f compose.yaml -f compose.s3.yaml up
+```
+
+## Development
+
+| Area | Workflow |
 |---|---|
-| **The page** (`web/`) | `docker build --target page-assets -o web/src/generated .` once, then `cd web && npm ci && npm run dev` with the rest running in Compose. `npm test` tests the analyzer the way the page uses it. |
-| **The servers** (`src/`, `libraries/`) | `docker compose up --build` takes seconds after the first time. `scripts/dev.sh make BUILD=/build test` runs the unit tests in the toolchain container. |
-| **The compiler** (`alumina/`) | `scripts/alumina.sh` gets the pinned commit (`scripts/versions.env`) with the patches, if there are any, as commits on top. Commit there, then `scripts/export-patches.sh` writes them back to `patches/`. |
-| **A newer Alumina** | `scripts/bump-alumina.sh` goes to the newest commit of `master` (or the one it is given) and drops the patches that have been merged. Then `scripts/dev.sh make BUILD=/build all test`. |
-| **Everything together** | `uv run tests/e2e.py`, against a playground that is running: [tests/](tests/README.md). |
+| **Frontend** (`web/`) | Run `docker build --target page-assets -o web/src/generated .` once, then `cd web && npm ci && npm run dev` alongside the Compose backend. Run `npm test` to test the WebAssembly analyzer. |
+| **Backend** (`src/`, `libraries/`) | Rebuild with `docker compose up --build` (incremental rebuilds take a few seconds). Run Alumina unit tests in the toolchain container with `scripts/dev.sh make BUILD=/build test`. |
+| **Compiler patches** (`alumina/`) | Run `scripts/alumina.sh` to check out the pinned commit from `scripts/versions.env` with any patches from `patches/` applied on top. Make commits there, then export them back with `scripts/export-patches.sh`. |
+| **Updating Alumina** | Run `scripts/bump-alumina.sh` to advance to the latest `master` commit (or pass a specific commit) and drop already-merged patches, then verify with `scripts/dev.sh make BUILD=/build all test`. |
+| **End-to-end tests** | Run `uv run tests/e2e.py` against a running playground instance. See [tests/README.md](tests/README.md). |
 
-## Put it somewhere
+## Deployment
 
-[`deploy/`](deploy/README.md) has everything for Kubernetes. The images are `ghcr.io/alumina-lang/playground-web` and `ghcr.io/alumina-lang/playground-runner`, for amd64 and arm64.
+Kubernetes manifests live in [`deploy/`](deploy/README.md). Pre-built multi-arch (`amd64` and `arm64`) images are published as `ghcr.io/alumina-lang/playground-web` and `ghcr.io/alumina-lang/playground-runner`.
 
-The playground before this one, in TypeScript with nsjail, is on the branch [`old`](https://github.com/alumina-lang/playground/tree/old).
+The previous TypeScript + nsjail implementation of the playground is preserved on the [`old`](https://github.com/alumina-lang/playground/tree/old) branch.
 
-## What is where
+## Repository layout
 
 ```
-src/bin/        web and runner, the two programs
-src/web/        HTTP API, queueing for runners, limits, shares, the page
-src/runner/     one run at a time: compiler, sandbox, terminal, supervisor, listings
-src/analyzer/   what the page asks the compiler's front end, as WebAssembly
-src/wire.alu    what web and runner say to each other
-libraries/      Alumina libraries that are not specific to this:
-  sandbox/        Landlock, seccomp (a filter compiler, and user notifications), limits
-  http/           an HTTP/1.1 server with WebSocket
-  s3/             a client for S3 (Signature Version 4)
-  curl/           bindings for libcurl, as much as s3 needs
+src/bin/        Entry points for the `web` and `runner` binaries
+src/web/        HTTP API, runner queue, rate limiting, share storage, static assets
+src/runner/     Single-job execution: compiler invocation, sandbox, PTY, supervisor, asm/IR filtering
+src/analyzer/   WebAssembly wrapper around the `aluminac` frontend
+src/wire.alu    Wire protocol between `web` and `runner`
+libraries/      Reusable Alumina libraries:
+  sandbox/        Landlock, seccomp BPF filter compiler + user notifications, rlimits
+  http/           HTTP/1.1 server with WebSocket support
+  s3/             S3 client with AWS Signature Version 4
+  curl/           Minimal libcurl bindings for `s3`
   digest/         SHA-1, SHA-256, HMAC, base64, hex
-patches/        changes to Alumina that are not merged yet: docs/upstream.md
-web/            the page: TypeScript, CodeMirror, xterm.js, no framework
+patches/        Unmerged patches against Alumina (see docs/upstream.md)
+web/            Browser UI: TypeScript, CodeMirror, xterm.js, no framework
 ```
 
-Why things are the way they are is in [docs/design.md](docs/design.md).
+Architecture notes and limits are documented in [docs/design.md](docs/design.md).
 
 ## License
 

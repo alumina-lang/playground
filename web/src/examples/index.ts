@@ -13,43 +13,43 @@ const sources = import.meta.glob<string>("./*.alu", { query: "?raw", import: "de
 
 export const EXAMPLES: { name: string; examples: Example[] }[] = [
   {
-    name: "First steps",
+    name: "Getting started",
     examples: [
-      { id: "hello", name: "Hello, world", detail: "Where everything starts" },
-      { id: "tour", name: "A quick tour", detail: "Structs, enums, switch, loops and strings" },
-      { id: "errors", name: "Errors and options", detail: "Result, Option and the ? operator" },
-      { id: "memory", name: "Memory and defer", detail: "Allocate it, free it, hand it over" },
-      { id: "collections", name: "Collections", detail: "Vectors, hash maps, sets and sorting" },
+      { id: "hello", name: "Hello, world", detail: "A minimal Alumina program" },
+      { id: "tour", name: "Language tour", detail: "Structs, enums, switch, loops, and strings" },
+      { id: "errors", name: "Errors and options", detail: "Result, Option, and the ? operator" },
+      { id: "memory", name: "Memory and defer", detail: "Manual allocation, defer, and ownership" },
+      { id: "collections", name: "Collections", detail: "Vectors, hash maps, sets, and sorting" },
     ],
   },
   {
-    name: "The language",
+    name: "Language features",
     examples: [
-      { id: "protocols", name: "Protocols and mixins", detail: "Generics that say what they need, and dynamic dispatch" },
-      { id: "closures", name: "Closures and iterators", detail: "Captures you can see, and lazy pipelines" },
-      { id: "macros", name: "Macros", detail: "Code that writes code" },
-      { id: "reflection", name: "Compile-time reflection", detail: "Print any struct as JSON, with no runtime cost" },
-      { id: "coroutines", name: "Coroutines", detail: "Functions that stop halfway" },
-      { id: "tests", name: "Unit tests", detail: "Run them one by one from the margin", action: "test" },
+      { id: "protocols", name: "Protocols and mixins", detail: "Generic constraints and dynamic dispatch" },
+      { id: "closures", name: "Closures and iterators", detail: "Explicit captures and lazy iterator pipelines" },
+      { id: "macros", name: "Macros", detail: "Compile-time code generation" },
+      { id: "reflection", name: "Compile-time reflection", detail: "Serialize any struct to JSON with zero runtime cost" },
+      { id: "coroutines", name: "Coroutines", detail: "Resumable generator functions" },
+      { id: "tests", name: "Unit tests", detail: "Run individual tests from the editor gutter", action: "test" },
     ],
   },
   {
-    name: "A whole Linux box",
+    name: "Linux environment",
     examples: [
-      { id: "processes", name: "Processes and files", detail: "Run uname and friends, and read what they say" },
-      { id: "threads", name: "Threads and channels", detail: "Share work between threads" },
-      { id: "network", name: "TCP client and server", detail: "Both ends of a connection, in one program" },
-      { id: "regex", name: "Regular expressions", detail: "Take a log file apart" },
+      { id: "processes", name: "Processes and files", detail: "Spawn child processes and read their output" },
+      { id: "threads", name: "Threads and channels", detail: "Concurrent work with threads and channels" },
+      { id: "network", name: "TCP client and server", detail: "Loopback client and server in one program" },
+      { id: "regex", name: "Regular expressions", detail: "Parse structured log lines with regex" },
     ],
   },
   {
     name: "Just for fun",
     examples: [
-      { id: "donut", name: "Spinning donut", detail: "3D graphics, if you squint" },
-      { id: "mandelbrot", name: "Mandelbrot set", detail: "Fractals in 24-bit color", profile: "release" },
-      { id: "life", name: "Game of Life", detail: "Evolution in the terminal" },
-      { id: "guess", name: "Guess the number", detail: "A game that waits for your input" },
-      { id: "vectorized", name: "Look, no loops", detail: "See what the optimizer makes of it", action: "asm", profile: "release" },
+      { id: "donut", name: "Spinning donut", detail: "ASCII 3D torus animation" },
+      { id: "mandelbrot", name: "Mandelbrot set", detail: "24-bit ANSI color fractal", profile: "release" },
+      { id: "life", name: "Game of Life", detail: "Terminal cellular automaton" },
+      { id: "guess", name: "Guess the number", detail: "Interactive terminal game" },
+      { id: "vectorized", name: "Auto-vectorization", detail: "Inspect the optimized assembly", action: "asm", profile: "release" },
     ],
   },
 ];
@@ -60,6 +60,6 @@ export function findExample(id: string): Example | undefined {
 
 export async function loadExample(id: string): Promise<string> {
   const load = sources[`./${id}.alu`];
-  if (!load) throw new Error(`There is no example "${id}".`);
+  if (!load) throw new Error(`Unknown example "${id}".`);
   return load();
 }

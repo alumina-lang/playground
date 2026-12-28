@@ -50,14 +50,14 @@ export class Output {
     if (other) this.problems.append(element("pre", { class: "compiler-output" }, other));
     if (hasFailed) {
       this.terminalElement.hidden = true;
-      if (outcome.reason || outcome.signal !== null) this.end(false, `The compiler: ${describeOutcome(outcome).text}`);
+      if (outcome.reason || outcome.signal !== null) this.end(false, `Compiler failed: ${describeOutcome(outcome).text}`);
       else {
         const errors = diagnostics.filter(({ level }) => level === "error").length;
-        this.end(false, errors ? `Not compiled: ${errors} ${errors === 1 ? "error" : "errors"}` : "Not compiled", duration(outcome.seconds));
+        this.end(false, errors ? `Compilation failed (${errors} ${errors === 1 ? "error" : "errors"})` : "Compilation failed", duration(outcome.seconds));
       }
     } else if (isOnlyCheck) {
       this.terminalElement.hidden = true;
-      this.end(true, diagnostics.length ? "It compiles, with warnings" : "No problems", duration(outcome.seconds));
+      this.end(true, diagnostics.length ? "Compiled with warnings" : "No problems", duration(outcome.seconds));
     }
     return diagnostics;
   }
@@ -101,7 +101,7 @@ export class Output {
       isGood, hasPanicked ? "Panicked" : text,
       hasPanicked && element("button", {
         class: "link", onclick: () => this.onPlace(panic.line, panic.column),
-      }, `in line ${panic.line}`), `ran for ${duration(outcome.seconds)}`, outcome.memory > 0 && size(outcome.memory),
+      }, `line ${panic.line}`), `ran for ${duration(outcome.seconds)}`, outcome.memory > 0 && size(outcome.memory),
       this.compiled && `compiled in ${duration(this.compiled.seconds)}`,
     );
   }
@@ -123,6 +123,6 @@ export class Output {
     this.write(result.output);
     if (result.exited) this.showExited(JSON.parse(result.exited) as Outcome);
     this.terminal.setActive(false);
-    this.outcome.append(element("span", { class: "recorded" }, "from whoever has shared this"));
+    this.outcome.append(element("span", { class: "recorded" }, "recorded output"));
   }
 }

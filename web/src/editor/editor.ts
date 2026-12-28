@@ -47,7 +47,7 @@ export function createEditor(parent: HTMLElement, text: string, extensions: Exte
         highlightActiveLine(),
         highlightActiveLineGutter(),
         highlightSelectionMatches({ minSelectionLength: 2 }),
-        EditorView.contentAttributes.of({ "aria-label": "Program", autocapitalize: "off", autocorrect: "off", spellcheck: "false" }),
+        EditorView.contentAttributes.of({ "aria-label": "Code editor", autocapitalize: "off", autocorrect: "off", spellcheck: "false" }),
         // (What is in the extensions has precedence.)
         Prec.low(keymap.of([
           ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap,

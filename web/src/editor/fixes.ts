@@ -58,7 +58,7 @@ export function findFixes(text: string, diagnostic: Diagnostic, importAt: number
     const line = text.slice(start, end < 0 ? text.length : end);
     // (In a list, there may be others that are used.)
     if (/^\s*use [^{}]*;\s*$/.test(line)) {
-      fixes.push({ name: "Remove the import", changes: [{ from: start, to: end < 0 ? text.length : end + 1, insert: "" }] });
+      fixes.push({ name: "Remove unused import", changes: [{ from: start, to: end < 0 ? text.length : end + 1, insert: "" }] });
     }
   }
   return fixes;

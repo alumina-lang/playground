@@ -40,7 +40,7 @@ export class Listing {
     showTints(this.view, new Map(artifact.lines.flatMap((line, i) => (line ? [[i + 1, this.map.tints.get(line)!]] : []))));
     showTints(this.program, this.map.tints);
     this.view.scrollDOM.scrollTop = scroll;
-    if (artifact.truncated) this.say("This is only the first part, as there is too much of it.");
+    if (artifact.truncated) this.say("Output truncated due to size limit.");
   }
 
   say(...message: (string | Node)[]): void {

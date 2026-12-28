@@ -163,7 +163,7 @@ impl Runner {
         let result = self._run_job(client, &request);
         if result.is_err() {
             eprintln!("runner: {}", result.unwrap_err());
-            _send_error(client, "The runner has a problem. This is not your fault.");
+            _send_error(client, "Internal runner error. Please try again.");
         }
         client.drain(2000);
     }

@@ -202,7 +202,7 @@ function defaultAction(): "run" | "test" {
 function showRunButton(): void {
   document.body.classList.toggle("is-running", connection !== undefined);
   find("run-label").textContent = connection ? "Stop" : defaultAction() === "test" ? "Test" : "Run";
-  find("run").title = connection ? "Stop the program" : `${defaultAction() === "test" ? "Run the tests" : "Run"} (${MOD}Enter)`;
+  find("run").title = connection ? "Stop execution" : `${defaultAction() === "test" ? "Run tests" : "Run"} (${MOD}Enter)`;
 }
 
 function showProfile(): void {
@@ -231,7 +231,7 @@ function start(action: Action, test?: string): void {
   connection?.abandon();
   const job = jobFor(action);
   if (config && new TextEncoder().encode(job.source).length > config.max_source) {
-    toast(`The program is too long. The limit is ${config.max_source / 1024} KiB.`);
+    toast(`Source code exceeds the ${config.max_source / 1024} KiB limit.`);
     return;
   }
   if (test) job.args = ["--filter", test];
@@ -243,7 +243,7 @@ function start(action: Action, test?: string): void {
 
   let hasExited = false;
   const own: Connection = new Connection(job, output.terminal.size, {
-    onQueue: (position) => (progress.textContent = position > 1 ? `Waiting, ${position} ahead…` : "Waiting for a free runner…"),
+    onQueue: (position) => (progress.textContent = position > 1 ? `Queued (${position} ahead)…` : "Waiting for a runner…"),
     onStage: (stage) => {
       progress.textContent = stage === "compile" ? "Compiling…" : "Running…";
       // (On a phone, the keyboard would cover what the program has to say.)
@@ -287,14 +287,14 @@ find("run-menu").onclick = () => {
     attributes: { autocapitalize: "off", "aria-label": "Arguments" },
   });
   showMenu(find("run-menu"), [
-    { name: "Run", detail: "the program", shortcut: `${MOD}Enter`, action: () => start("run") },
-    { name: "Test", detail: "all functions with #[test]", shortcut: `${MOD}Shift+Enter`, action: () => start("test") },
-    { name: "Check", detail: "everything, also what is not used", action: () => start("check") },
+    { name: "Run", detail: "Compile and run", shortcut: `${MOD}Enter`, action: () => start("run") },
+    { name: "Test", detail: "Run #[test] functions", shortcut: `${MOD}Shift+Enter`, action: () => start("test") },
+    { name: "Check", detail: "Type-check without running", action: () => start("check") },
     "separator",
-    { name: "Assembly", detail: "what the processor gets", action: () => show("asm") },
-    { name: "LLVM IR", detail: "what the optimizer gets", action: () => show("llvm-ir") },
+    { name: "Assembly", detail: "View generated assembly", action: () => show("asm") },
+    { name: "LLVM IR", detail: "View LLVM intermediate representation", action: () => show("llvm-ir") },
     "separator",
-    ...(isNarrow.matches ? [{ name: "How it is compiled" }, ...profileItems(), "separator" as const] : []),
+    ...(isNarrow.matches ? [{ name: "Build profile" }, ...profileItems(), "separator" as const] : []),
     element("label", { class: "menu-field" }, "Arguments", input),
   ]);
 };
@@ -328,13 +328,13 @@ function updateListing(): void {
   progress.textContent = "Compiling…";
 
   const own: Connection = new Connection(job, { rows: 24, cols: 80 }, {
-    onQueue: () => (progress.textContent = "Waiting for a free runner…"),
+    onQueue: () => (progress.textContent = "Waiting for a runner…"),
     onStage: () => {},
     onCompiled: (outcome) => {
       if (outcome.code === 0) return;
       const error = analysis?.diagnostics.find(({ level }) => level === "error");
-      const place = error?.range ? ` In line ${error.line}: ${error.message}` : "";
-      listing.say(`The program does not compile, so there is nothing new to see.${place}`);
+      const place = error?.range ? ` (line ${error.line}: ${error.message})` : "";
+      listing.say(`Compilation failed.${place}`);
     },
     onArtifact: (artifact) => {
       listing.show(artifact);
@@ -363,7 +363,7 @@ find("listing-tools").append(element("label", {}, element("input", {
     change({ library: (target as HTMLInputElement).checked });
     updateListing();
   },
-}), "Show the standard library's functions too"));
+}), "Include standard library"));
 
 // -- Examples --
 
@@ -376,7 +376,7 @@ async function openExample(example: Example): Promise<void> {
   setProfile(example.profile ?? "debug");
   preferred = example.action === "test" ? "test" : "run";
   const isWorthKeeping = before.trim() !== "" && before !== source && !(await isExample(before));
-  if (isWorthKeeping) toast(`This is “${example.name}” now.`, { name: "Undo", run: () => undo(editor) });
+  if (isWorthKeeping) toast(`Loaded “${example.name}”.`, { name: "Undo", run: () => undo(editor) });
   if (example.action === "asm") show("asm");
   else show(isWide.matches ? "output" : "code");
 }
@@ -409,7 +409,7 @@ find("brand").onclick = (event) => {
 find("share").onclick = () => {
   const source = editor.state.doc.toString();
   const result = lastResult?.job.source === source ? lastResult : undefined;
-  const link = element("input", { readOnly: true, onfocus: () => link.select(), attributes: { "aria-label": "Link" } });
+  const link = element("input", { readOnly: true, onfocus: () => link.select(), attributes: { "aria-label": "Share link" } });
   const message = element("p", { class: "share-message" });
   const withOutput = element("input", { type: "checkbox", checked: result !== undefined, disabled: !result });
   const copyButton = element("button", {
@@ -422,16 +422,16 @@ find("share").onclick = () => {
 
   const make = async () => {
     link.value = "";
-    link.placeholder = "Making a link…";
+    link.placeholder = "Creating link…";
     copyButton.disabled = true;
     try {
       if (config && !config.sharing) {
         link.value = `${location.origin}/?q=${encodeURIComponent(source)}`;
-        message.textContent = "The link has all of the program in it, so it is as long as that.";
+        message.textContent = "The source code is encoded directly in this link.";
       } else {
         link.value = await share(result && withOutput.checked ? result.job : jobFor("run"), withOutput.checked ? result : undefined);
         history.replaceState(null, "", new URL(link.value).pathname);
-        message.textContent = (await copy(link.value)) ? "Copied. Anybody who has the link can see it." : "Anybody who has the link can see it.";
+        message.textContent = (await copy(link.value)) ? "Link copied. Anyone with the link can view this program." : "Anyone with the link can view this program.";
       }
       copyButton.disabled = false;
     } catch (error) {
@@ -441,12 +441,12 @@ find("share").onclick = () => {
   };
   withOutput.onchange = () => void make();
   showDialog(
-    "Share this program", "share",
+    "Share", "share",
     element("div", { class: "share-link" }, link, copyButton),
     message,
     config?.sharing === false ? "" : element(
-      "label", { title: result ? "" : "Run it first" }, withOutput,
-      result ? "With what it did when it was run" : "With its output (which takes running it first)",
+      "label", { title: result ? "" : "Run the program first" }, withOutput,
+      result ? "Include output" : "Include output (run first)",
     ),
   );
   void make();
@@ -477,7 +477,7 @@ const quote = (argument: string) => (/^[^\s"'\\]+$/.test(argument) ? argument : 
 find("more").onclick = () => showMenu(find("more"), [
   { name: "Theme" },
   ...(["system", "light", "dark"] as const).map((theme) => ({
-    name: { system: "Like the system", light: "Light", dark: "Dark" }[theme],
+    name: { system: "System", light: "Light", dark: "Dark" }[theme],
     isChecked: settings.theme === theme,
     action: () => {
       change({ theme });
@@ -486,7 +486,7 @@ find("more").onclick = () => showMenu(find("more"), [
   })),
   "separator" as const,
   {
-    name: "Show the types of variables", isChecked: settings.typeHints,
+    name: "Inlay type hints", isChecked: settings.typeHints,
     action: () => {
       change({ typeHints: !settings.typeHints });
       editor.dispatch({
@@ -502,15 +502,15 @@ find("more").onclick = () => showMenu(find("more"), [
 
 function showShortcuts(): void {
   const rows: [string, string][] = [
-    [`${MOD}Enter`, "Run the program, or its tests if that is what you last did"],
-    [`${MOD}Shift+Enter`, "Run the tests"],
-    ["Ctrl+Space", "Suggest something"],
-    ["F12", `Go to the definition (or ${isMac ? "⌘" : "Ctrl"}-click), also in the standard library`],
-    ["F2", "Rename a variable, function or type"],
-    ["F8", "Go to the next problem"],
-    [`${MOD}F`, "Search and replace"],
-    [`${MOD}/`, "Turn lines into comments"],
-    [`${isMac ? "⌥" : "Alt+"}↑ / ↓`, "Move lines"],
+    [`${MOD}Enter`, "Run program (or tests if run last)"],
+    [`${MOD}Shift+Enter`, "Run tests"],
+    ["Ctrl+Space", "Trigger autocomplete"],
+    ["F12", `Go to definition (or ${isMac ? "⌘" : "Ctrl"}-click)`],
+    ["F2", "Rename symbol"],
+    ["F8", "Next problem"],
+    [`${MOD}F`, "Find and replace"],
+    [`${MOD}/`, "Toggle line comment"],
+    [`${isMac ? "⌥" : "Alt+"}↑ / ↓`, "Move line up / down"],
   ];
   showDialog("Keyboard shortcuts", "shortcuts", element("dl", {}, ...rows.flatMap(([key, what]) => [
     element("dt", {}, element("kbd", {}, key)), element("dd", {}, what),
@@ -541,7 +541,7 @@ document.addEventListener("keydown", (event) => {
   if (!(isMac ? event.metaKey : event.ctrlKey)) return;
   if (event.key === "s") {
     event.preventDefault();
-    toast("Your program is always saved in this browser.", { name: "Share it", run: () => find("share").click() });
+    toast("Changes are saved automatically in this browser.", { name: "Share", run: () => find("share").click() });
   } else if (event.key === "Enter" && !event.defaultPrevented) {
     event.preventDefault();
     start(event.shiftKey ? "test" : defaultAction());
@@ -549,8 +549,8 @@ document.addEventListener("keydown", (event) => {
 });
 
 find("welcome").append(
-  element("p", {}, "Press ", element("kbd", {}, `${MOD}Enter`), " or ", element("strong", {}, "Run"), " to see what it does."),
-  element("p", {}, "Programs run on a small Linux machine of their own, without a network."),
+  element("p", {}, "Press ", element("kbd", {}, `${MOD}Enter`), " or click ", element("strong", {}, "Run"), " to execute."),
+  element("p", {}, "Programs run in an isolated Linux sandbox with no external network access."),
 );
 
 async function openFirst(): Promise<void> {
@@ -596,4 +596,4 @@ void openFirst().then(() => {
 find("status-version").textContent = version.trim();
 void getConfig().then((result) => {
   config = result;
-}, () => toast("The server cannot be reached, so programs cannot be run."));
+}, () => toast("Cannot connect to the server. Running programs is currently unavailable."));

@@ -185,7 +185,7 @@ const KEYWORD_COMPLETIONS: EditorCompletion[] = KEYWORDS.map(([label, template])
 });
 
 const TEST_COMPLETION: EditorCompletion = {
-  label: "#[test]", type: "keyword", detail: "a unit test", apply: snippet("#[test]\nfn test_${name}() {\n\t${}\n}"),
+  label: "#[test]", type: "keyword", detail: "unit test", apply: snippet("#[test]\nfn test_${name}() {\n\t${}\n}"),
 };
 
 /** The parameters in a signature, and what is around them */
@@ -563,7 +563,7 @@ async function rename(host: Host, view: EditorView): Promise<void> {
       pos: range.from,
       above: false,
       create: () => ({
-        dom: element("div", { class: "info info-rename" }, input, element("span", {}, `${ranges.length}×, Enter to rename`)),
+        dom: element("div", { class: "info info-rename" }, input, element("span", {}, `${ranges.length} ${ranges.length === 1 ? "match" : "matches"}, Enter to rename`)),
         mount: () => {
           input.focus();
           input.select();

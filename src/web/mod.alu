@@ -145,17 +145,17 @@ impl Web {
                 ("max_source", web::jobs::MAX_SOURCE as i32),
             ));
         } else if request.path.starts_with("/api/") {
-            _respond_error(connection, 404, "There is no such API.");
+            _respond_error(connection, 404, "Unknown API endpoint.");
         } else if !is_get {
             connection.set_header("Allow", "GET, HEAD");
-            _respond_error(connection, 405, "Only GET is possible here.");
+            _respond_error(connection, 405, "Method not allowed.");
         } else {
             connection.set_header("Content-Security-Policy", CONTENT_SECURITY_POLICY);
             connection.set_header("Cross-Origin-Opener-Policy", "same-origin");
             // Whether there is a share is for the page to find out.
             let is_page = request.path == "/" || request.path.starts_with("/s/");
             if !self.assets.respond(if is_page { "/index.html" } else { request.path }, request, connection) {
-                connection.respond(404, "text/plain; charset=utf-8", "There is nothing here.");
+                connection.respond(404, "text/plain; charset=utf-8", "Not found.");
             }
         }
     }
@@ -170,10 +170,10 @@ impl Web {
     /// Whether somebody can run something now. If so, [slots] has to get one back.
     fn _admit(self: &mut Web, client: &[u8]) -> Option<&[u8]> {
         if !self.run_limiter.take(client) {
-            return Option::some("That was a lot of programs. Please wait a moment.");
+            return Option::some("Rate limit exceeded. Please wait a moment and try again.");
         }
         if !self.slots.take(client) {
-            return Option::some("You have several programs running already. Please stop one of them first.");
+            return Option::some("Too many concurrent runs. Please stop one before starting another.");
         }
         Option::none()
     }
@@ -184,7 +184,7 @@ impl Web {
         if origin.is_some() {
             let (_, host) = origin.unwrap().split_once("://").unwrap_or(("" as &[u8], "" as &[u8]));
             if Option::some(host) != request.header("host") {
-                _respond_error(connection, 403, "This is not for other sites.");
+                _respond_error(connection, 403, "Cross-origin requests are not allowed.");
                 return;
             }
         }
@@ -215,7 +215,7 @@ impl Web {
         defer request.free();
         let job = web::jobs::canonical(&request);
         if job.is_none() {
-            session.fail("This request is not valid, or the program is too long.");
+            session.fail("Invalid request or source code exceeds size limit.");
             session.socket._inner.close(websocket::CLOSE_POLICY);
             return;
         }
@@ -244,7 +244,7 @@ impl Web {
         defer body.free();
         let job = web::jobs::canonical(&body);
         if job.is_none() {
-            _respond_error(connection, 400, "This request is not valid, or the program is too long.");
+            _respond_error(connection, 400, "Invalid request or source code exceeds size limit.");
             return;
         }
         let job = job.unwrap();
@@ -276,7 +276,7 @@ impl Web {
 
     fn _share(self: &mut Web, request: &Request, connection: &mut Connection) {
         if self.store.is_none() {
-            _respond_error(connection, 404, "Sharing is not set up here.");
+            _respond_error(connection, 404, "Sharing is not enabled on this server.");
             return;
         }
         let client = self._client(request, connection);
@@ -289,7 +289,7 @@ impl Web {
         defer body.free();
         let job = web::jobs::canonical(&body);
         if job.is_none() {
-            _respond_error(connection, 400, "This request is not valid, or the program is too long.");
+            _respond_error(connection, 400, "Invalid request or source code exceeds size limit.");
             return;
         }
         let job = job.unwrap();
@@ -304,12 +304,12 @@ impl Web {
         defer document.free();
 
         if !self.share_limiter.take(client[..]) {
-            _respond_error(connection, 429, "That was a lot of links. Please wait a moment.");
+            _respond_error(connection, 429, "Too many share requests. Please wait a moment and try again.");
             return;
         }
         let id = self.store._inner.put(document[..]);
         if id.is_none() {
-            _respond_error(connection, 502, "The link could not be made. Please try again later.");
+            _respond_error(connection, 502, "Could not save share link. Please try again later.");
             return;
         }
         let id = id.unwrap();
@@ -319,17 +319,17 @@ impl Web {
 
     fn _get_share(self: &mut Web, id: &[u8], connection: &mut Connection) {
         if self.store.is_none() || !web::shares::is_id(id) {
-            _respond_error(connection, 404, "There is no such program.");
+            _respond_error(connection, 404, "Shared program not found.");
             return;
         }
         let result = self.store._inner.get(id);
         if result.is_err() {
-            _respond_error(connection, 502, "The program could not be loaded. Please try again later.");
+            _respond_error(connection, 502, "Could not load shared program. Please try again later.");
             return;
         }
         let document = result.unwrap();
         if document.is_none() {
-            _respond_error(connection, 404, "There is no such program.");
+            _respond_error(connection, 404, "Shared program not found.");
             return;
         }
         let document = document.unwrap();
@@ -337,7 +337,7 @@ impl Web {
         if web::shares::is_old_id(id) {
             let converted = web::shares::convert_old(document[..]);
             if converted.is_none() {
-                _respond_error(connection, 404, "There is no such program.");
+                _respond_error(connection, 404, "Shared program not found.");
                 return;
             }
             document.free();
@@ -368,7 +368,7 @@ fn share_document(
         let output = digest::base64::decode(string_field(result, "output", ""));
         if output.is_none() || output.unwrap().len() > MAX_SHARED_OUTPUT {
             document.free();
-            return Result::err("The output is too long to be shared.");
+            return Result::err("Output is too large to share.");
         }
         let transcript = Transcript {
             compiled: StringBuf::from_slice(string_field(result, "compiled", "")),
@@ -380,7 +380,7 @@ fn share_document(
         defer signature.free();
         if !digest::equals_constant_time(signature[..], string_field(result, "signature", "")) {
             document.free();
-            return Result::err("The output is not from this program. Please run it again.");
+            return Result::err("Output does not match this program. Please run it again.");
         }
         document.extend_from_slice(",\"result\":{");
         for name in ["compiled", "exited", "output"] {
@@ -421,12 +421,12 @@ fn forwarded_address(forwarded: &[u8], peer: &[u8], proxies: usize) -> &[u8] {
 fn _parse_body(request: &Request, connection: &mut Connection) -> Option<JsonValue> {
     // (Other sites cannot send this type without asking first, which is never allowed.)
     if !request.header_has("content-type", JSON) {
-        _respond_error(connection, 415, "The request has to be JSON.");
+        _respond_error(connection, 415, "Content-Type must be application/json.");
         return Option::none();
     }
     let body = JsonValue::parse(request.body);
     if body.is_err() || body.unwrap().as_object().is_none() {
-        _respond_error(connection, 400, "The request is not a valid JSON object.");
+        _respond_error(connection, 400, "Request body must be a valid JSON object.");
         return Option::none();
     }
     Option::some(body.unwrap())

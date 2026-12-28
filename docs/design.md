@@ -1,45 +1,45 @@
-# Design
+# Architecture and Design
 
-## The life of a run
+## Execution lifecycle
 
-1. The page opens a WebSocket to **web** and sends the program and what to do with it (run, test, assembly, LLVM IR).
-2. **web** checks it, waits in line for a free **runner**, and connects to it. The runners are behind one DNS name, and web asks all of its addresses. A runner that is busy says so and is not asked again for a moment, so there is no registry and no queue that could be out of date. The page is told its position in the line.
-3. **runner** writes `main.alu`, starts `aluminac` in the sandbox with JSON diagnostics, and passes on what it says. If there is something to run, it starts that in the sandbox with a terminal, and passes on input and output.
-4. When it is over, the runner kills and removes everything, and is free again. web signs what it has passed on, so the page can share it later.
+1. The browser opens a WebSocket to **`web`** and sends the source code, build options, and requested action (`run`, `test`, `check`, `asm`, or `llvm-ir`).
+2. **`web`** validates the request, queues for an available **`runner`**, and dials it. Runners sit behind a single headless DNS name; `web` probes the resolved addresses directly until one reports ready, and retries every 100 ms while all of them are busy. This avoids a central registry or stale queue state. While waiting, the browser receives its queue position.
+3. **`runner`** writes `main.alu`, runs `aluminac --diagnostics json` inside the sandbox, and streams compiler output back. If the action executes code, the runner launches the compiled binary inside the sandbox attached to a PTY and relays terminal I/O.
+4. Once execution finishes (or is canceled), the runner kills all remaining processes, wipes all scratch directories, and becomes ready for the next job. `web` signs the execution transcript so the browser can optionally include verified output when creating a share link.
 
-There is `POST /api/run` too, for programs that would like to run programs: the same thing, but everything comes at once at the end.
+For non-interactive scripts and tooling, `POST /api/run` runs the same pipeline and returns the full result in a single JSON response:
 
 ```sh
 curl -s http://localhost:8080/api/run -H 'Content-Type: application/json' \
     -d '{"source": "fn main() { println!(\"Hello!\"); }"}'
 ```
 
-## Decisions
+## Key design decisions
 
-**Running on the server, not in the browser.** A WebAssembly interpreter in the page would have been the easy way to be safe. But Alumina is a systems language: its examples fork, run coreutils, read `/proc`, use threads and sockets. They should work.
+**Server-side Linux execution instead of a browser VM.** Running programs inside a WebAssembly interpreter in the browser would simplify sandboxing, but Alumina is a systems language. Examples fork processes, invoke coreutils, read `/proc`, spawn threads, and open sockets; running natively on Linux lets all of those work as expected.
 
-**One run per container, many containers.** See [security.md](security.md). It also makes capacity easy to reason about: replicas × 1.
+**One job per runner container.** Each runner handles a single job at a time (see [security.md](security.md)). Besides simplifying isolation and cleanup, capacity scales linearly with replica count.
 
-**The compiler in the browser as well.** Errors while typing need answers in milliseconds, and should not cost anything on the server. The front end does not need LLVM, so it fits: `analyzer.wasm` is about 400 kB compressed, with the standard library in a separate file. The library is loaded once and the state of the memory after that is kept, so each analysis starts from a compiler that knows all of `std` and has never seen a program. That takes 7 to 20 ms. The real compiler has the last word when a program is run.
+**In-browser compiler frontend.** Editor features like diagnostics, hover types, and completion need millisecond latency without hitting the server on every keystroke. Because the `aluminac` frontend does not depend on LLVM, it compiles to roughly 400 kB of compressed WebAssembly (`analyzer.wasm`), with the standard library packed separately. The analyzer loads `std` once and snapshots its WebAssembly linear memory, so each re-analysis starts from a pre-parsed standard library and completes in 7 to 20 ms. The server-side compiler remains the source of truth when running code.
 
-**No framework, few dependencies.** The page is an editor (CodeMirror), a terminal (xterm.js), and some buttons.
+**No frontend framework.** The UI consists of CodeMirror, xterm.js, and plain TypeScript with minimal dependencies.
 
-![Assembly next to the program](images/assembly.jpg)
+![Assembly listing side by side with Alumina source](images/assembly.jpg)
 
-**Names in the listing.** Assembly and IR are cleaned up on the server, in the runner: only functions from the program, demangled, without directives, with the source line of each line. The rest is there with "Show the standard library's functions too".
+**Filtered assembly and LLVM IR listings.** The runner cleans up assembly and IR before sending it to the browser: stripping directives, demangling symbols, filtering out standard library functions, and recording the source line number for each output line. Users can toggle **Include standard library** in the listing toolbar to inspect the unfiltered output.
 
-**Shares are documents with their hash as their name.** Sharing the same thing twice gives the same link, objects never change, and any cache can keep them forever. There is nothing to update or delete, so there are no accounts and no tokens.
+**Content-addressed shares.** Shared snippets are stored under a hash of their contents. Sharing the same snippet twice produces the same URL, objects are immutable and safely cacheable forever, and there is no mutation or deletion API requiring user accounts or tokens.
 
-## Limits
+## Default limits
 
-| | | |
+| Resource | Default | Environment variable(s) |
 |---|---|---|
-| Program | 128 KiB | |
-| Time to run | 30 s without anything happening, 180 s altogether | `PLAYGROUND_RUN_SECONDS`, `PLAYGROUND_RUN_MAX_SECONDS` |
-| Processor time | 10 s | `PLAYGROUND_RUN_CPU_SECONDS` |
-| Memory, with files | 512 MiB (768 for the compiler) | `PLAYGROUND_RUN_MEMORY_MB`, `PLAYGROUND_COMPILE_MEMORY_MB` |
+| Source size | 128 KiB | |
+| Execution timeout | 30 s idle, 180 s total | `PLAYGROUND_RUN_SECONDS`, `PLAYGROUND_RUN_MAX_SECONDS` |
+| CPU time | 10 s | `PLAYGROUND_RUN_CPU_SECONDS` |
+| Memory (including tmpfs files) | 512 MiB (768 MiB for compiler) | `PLAYGROUND_RUN_MEMORY_MB`, `PLAYGROUND_COMPILE_MEMORY_MB` |
 | Processes and threads | 64 | `PLAYGROUND_RUN_TASKS` |
-| Output | 1 MiB | `PLAYGROUND_RUN_OUTPUT_KB` |
-| Runs from one address | 60 a minute, 4 at once | `PLAYGROUND_RUNS_PER_MINUTE`, `PLAYGROUND_RUNS_PER_CLIENT` |
-| Links from one address | 6 a minute | `PLAYGROUND_SHARES_PER_MINUTE` |
-| Waiting for a runner | 64 | `PLAYGROUND_MAX_WAITING` |
+| Output size | 1 MiB | `PLAYGROUND_RUN_OUTPUT_KB` |
+| Runs per client IP | 60 / minute, 4 concurrent | `PLAYGROUND_RUNS_PER_MINUTE`, `PLAYGROUND_RUNS_PER_CLIENT` |
+| Shares per client IP | 6 / minute | `PLAYGROUND_SHARES_PER_MINUTE` |
+| Max queued runs | 64 | `PLAYGROUND_MAX_WAITING` |

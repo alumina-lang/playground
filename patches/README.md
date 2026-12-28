@@ -1,1 +1,1 @@
-Changes to Alumina that the playground needs and `master` does not have yet, one for each pull request: see [docs/upstream.md](../docs/upstream.md). There can be none. `scripts/bump-alumina.sh` drops those that have been merged.
+Unmerged patches against Alumina required by the playground (one patch file per upstream PR; see [docs/upstream.md](../docs/upstream.md)). This directory may be empty when all changes are upstream. `scripts/bump-alumina.sh` automatically drops patches after they are merged.

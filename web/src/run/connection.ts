@@ -31,7 +31,7 @@ export class Connection {
         listener.onOutput(chunk);
       }
     };
-    this.socket.onclose = () => this.end("The connection to the server was lost.");
+    this.socket.onclose = () => this.end("Lost connection to the server.");
   }
 
   private receive(text: string): void {
@@ -92,7 +92,7 @@ export class Connection {
   }
 
   stop(): void {
-    if (this.socket.readyState === WebSocket.CONNECTING) this.end("Stopped.");
+    if (this.socket.readyState === WebSocket.CONNECTING) this.end("Stopped");
     else this.send(JSON.stringify({ type: "kill" }));
   }
 

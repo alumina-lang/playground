@@ -43,10 +43,10 @@ export interface Result {
 }
 
 export const PROFILES = [
-  { id: "debug", name: "Debug", detail: "with checks, not optimized", opt: "0", debug: true },
-  { id: "release", name: "Release", detail: "optimized (-O2), no checks", opt: "2", debug: false },
-  { id: "fastest", name: "Fastest", detail: "optimized the most (-O3)", opt: "3", debug: false },
-  { id: "smallest", name: "Smallest", detail: "optimized for size (-Os)", opt: "s", debug: false },
+  { id: "debug", name: "Debug", detail: "Unoptimized, with debug checks", opt: "0", debug: true },
+  { id: "release", name: "Release", detail: "Optimized (-O2), checks disabled", opt: "2", debug: false },
+  { id: "fastest", name: "Fastest", detail: "Max optimization (-O3)", opt: "3", debug: false },
+  { id: "smallest", name: "Smallest", detail: "Optimize for size (-Os)", opt: "s", debug: false },
 ] as const;
 
 export type Profile = (typeof PROFILES)[number]["id"];
@@ -56,16 +56,16 @@ export function profileOf(job: Job): Profile {
 }
 
 const SIGNALS: Record<number, [string, string]> = {
-  4: ["SIGILL", "an illegal instruction"],
-  5: ["SIGTRAP", "a trap"],
-  6: ["SIGABRT", "it aborted, e.g. after a panic"],
-  7: ["SIGBUS", "a bus error"],
-  8: ["SIGFPE", "an arithmetic error, e.g. a division by zero"],
-  9: ["SIGKILL", "it was killed"],
-  11: ["SIGSEGV", "invalid memory access, or the stack is full"],
-  13: ["SIGPIPE", "nobody reads what it writes"],
-  15: ["SIGTERM", "it was terminated"],
-  31: ["SIGSYS", "a system call that is not allowed here"],
+  4: ["SIGILL", "illegal instruction"],
+  5: ["SIGTRAP", "trace/breakpoint trap"],
+  6: ["SIGABRT", "aborted"],
+  7: ["SIGBUS", "bus error"],
+  8: ["SIGFPE", "arithmetic error"],
+  9: ["SIGKILL", "killed"],
+  11: ["SIGSEGV", "segmentation fault or stack overflow"],
+  13: ["SIGPIPE", "broken pipe"],
+  15: ["SIGTERM", "terminated"],
+  31: ["SIGSYS", "disallowed syscall"],
 };
 
 export function duration(seconds: number): string {
@@ -82,10 +82,10 @@ export function size(bytes: number): string {
 export function describeOutcome(outcome: Outcome): { isGood: boolean; text: string } {
   switch (outcome.reason) {
     case "stopped": return { isGood: false, text: "Stopped" };
-    case "time": return { isGood: false, text: "Stopped: it took too long" };
-    case "cpu": return { isGood: false, text: "Stopped: it used too much processor time" };
-    case "memory": return { isGood: false, text: "Stopped: it used too much memory" };
-    case "output": return { isGood: false, text: "Stopped: it wrote too much" };
+    case "time": return { isGood: false, text: "Timed out" };
+    case "cpu": return { isGood: false, text: "CPU time limit exceeded" };
+    case "memory": return { isGood: false, text: "Memory limit exceeded" };
+    case "output": return { isGood: false, text: "Output size limit exceeded" };
     default:
   }
   if (outcome.signal !== null) {

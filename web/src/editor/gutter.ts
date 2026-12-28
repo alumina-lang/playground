@@ -40,7 +40,7 @@ class RunMarker extends GutterMarker {
     const state = result === undefined ? "" : result ? " passed" : " failed";
     return element("button", {
       class: `run-marker${state}`,
-      title: test ? `Run this test${result === undefined ? "" : result ? " (passed)" : " (failed)"}` : "Run the program",
+      title: test ? `Run test${result === undefined ? "" : result ? " (passed)" : " (failed)"}` : "Run program",
       tabIndex: -1,
     });
   }

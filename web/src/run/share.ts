@@ -16,7 +16,7 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
     body: JSON.stringify(body),
   });
   const result = (await response.json().catch(() => ({}))) as T & { error?: string };
-  if (!response.ok) throw new Error(result.error ?? `The server says ${response.status}.`);
+  if (!response.ok) throw new Error(result.error ?? `Server returned HTTP ${response.status}.`);
   return result;
 }
 

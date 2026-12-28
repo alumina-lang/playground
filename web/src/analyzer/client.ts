@@ -60,7 +60,7 @@ export class Analyzer {
     if (++this.failures > 3) this.isBroken = true;
     else this.start();
     this.onChange();
-    for (const { reject } of pending) reject(new Error("the analyzer had to be restarted"));
+    for (const { reject } of pending) reject(new Error("Analyzer restarted"));
   }
 
   private watch(): void {
@@ -70,7 +70,7 @@ export class Analyzer {
   }
 
   ask<M extends keyof Methods>(method: M, ...params: Parameters<Methods[M]>): Promise<ReturnType<Methods[M]>> {
-    if (this.isBroken) return Promise.reject(new Error("the analyzer does not work"));
+    if (this.isBroken) return Promise.reject(new Error("Analyzer is unavailable"));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (result: unknown) => void, reject });

@@ -4,9 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>Alumina Playground</title>
-    <meta name="description" content="Write, run and share Alumina programs in your browser." />
+    <meta name="description" content="Write, run, and share Alumina programs in your browser." />
     <meta property="og:title" content="Alumina Playground" />
-    <meta property="og:description" content="Write, run and share Alumina programs in your browser." />
+    <meta property="og:description" content="Write, run, and share Alumina programs in your browser." />
     <meta property="og:image" content="/android-chrome-512x512.png" />
     <meta name="theme-color" content="#f0f0f0" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#26282b" media="(prefers-color-scheme: dark)" />
@@ -19,7 +19,7 @@
   </head>
   <body data-view="code">
     <header id="bar">
-      <a id="brand" href="/" title="Start afresh">
+      <a id="brand" href="/" title="Reset to Hello, world">
         <svg viewBox="8 2 84 95" width="26" height="29" aria-hidden="true">
           <path d="M42.35 6.98 12.84 86.25h17.37l-2.06 6.77H71.8l-2.01-6.77h17.36L57.48 6.98Zm7.57 20.04 16.56 49.64H33.46Z" />
         </svg>
@@ -28,24 +28,24 @@
       <div class="group">
         <span class="split-button">
           <button id="run" class="primary"><span class="icon"></span><span id="run-label">Run</span></button>
-          <button id="run-menu" class="primary" aria-label="More ways to run" aria-haspopup="menu"></button>
+          <button id="run-menu" class="primary" aria-label="More run options" aria-haspopup="menu"></button>
         </span>
-        <button id="profile" aria-haspopup="menu" title="How it is compiled"></button>
+        <button id="profile" aria-haspopup="menu" title="Build profile"></button>
       </div>
       <button id="examples" aria-haspopup="dialog">Examples</button>
       <span class="space"></span>
-      <button id="share" title="Get a link to this program">Share</button>
+      <button id="share" title="Create a shareable link">Share</button>
       <a class="button wide-only" href="https://docs.alumina-lang.net/" target="_blank" rel="noopener">Documentation</a>
-      <button id="more" class="quiet" aria-haspopup="menu" aria-label="Settings and more"></button>
+      <button id="more" class="quiet" aria-haspopup="menu" aria-label="Settings and help"></button>
     </header>
 
     <main id="panes">
-      <section id="code" aria-label="Program">
+      <section id="code" aria-label="Code editor">
         <div id="files" role="tablist" hidden></div>
         <div id="editor"></div>
         <div id="viewer" hidden></div>
       </section>
-      <div id="divider" role="separator" tabindex="0" aria-label="Size of the panes"></div>
+      <div id="divider" role="separator" tabindex="0" aria-label="Resize panes"></div>
       <section id="results" aria-label="Results">
         <div class="tabs">
           <nav id="views" role="tablist">
@@ -73,7 +73,7 @@
     <div id="keys" hidden></div>
 
     <footer id="status">
-      <button id="status-problems" title="Go to the next problem"></button>
+      <button id="status-problems" title="Next problem"></button>
       <button id="status-message"></button>
       <span class="space"></span>
       <span id="status-position"></span>
@@ -88,6 +88,6 @@
     </nav>
 
     <div id="toasts" role="status"></div>
-    <noscript>The playground does not work without JavaScript.</noscript>
+    <noscript>Alumina Playground requires JavaScript.</noscript>
   </body>
 </html>

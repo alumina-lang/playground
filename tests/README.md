@@ -1,20 +1,17 @@
 # Tests
 
-**Unit tests** are next to the code. `docker build --target test .` runs those in Alumina, or `scripts/dev.sh make BUILD=/build test`; `npm test` in `web/` those in TypeScript.
+- **Unit tests:** Run Alumina unit tests with `docker build --target test .` or `scripts/dev.sh make BUILD=/build test`. Run frontend/analyzer tests with `npm test` inside `web/`.
+- **[`e2e.py`](e2e.py):** Black-box end-to-end test suite against a running playground instance. Covers all playground and upstream Alumina examples, PTY terminal behavior, assembly/IR listings, sharing, malformed requests, resource bombs, and sandbox isolation:
 
-**[e2e.py](e2e.py)** tests a playground that is running, from the outside: all examples (the page's and Alumina's own), the terminal, listings, shares, broken requests, and programs that misbehave.
+  ```sh
+  docker compose up --build -d
+  uv run tests/e2e.py                               # full suite (~2 minutes)
+  uv run tests/e2e.py sandbox bombs                 # specific test groups
+  uv run tests/e2e.py --url http://localhost:8081   # custom target URL
+  ```
 
-```sh
-docker compose up --build -d
-uv run tests/e2e.py                 # all of it, about 2 minutes
-uv run tests/e2e.py sandbox bombs   # some of it
-uv run tests/e2e.py --url http://localhost:8081   # somewhere else
-```
+- **[`sandbox/`](sandbox):** Standalone Alumina programs that attempt to escape the sandbox (disallowed syscalls, filesystem reads, outbound sockets). They run as part of `e2e.py sandbox`, and can also be pasted directly into any playground instance; each line of output reports one check.
+- **[`fuzz.py`](fuzz.py):** Sends malformed HTTP requests and WebSocket frames at high volume to verify the server handles invalid input without crashing or leaking resources.
+- **[`sigv4.py`](sigv4.py):** Cross-checks `libraries/s3` AWS Signature Version 4 signing against `botocore`.
 
-**[sandbox/](sandbox)** are the programs that try to get out. They are part of the above (`sandbox`), but they are ordinary programs, so they can be pasted into any playground. Each line of their output is something that was tried.
-
-**[fuzz.py](fuzz.py)** sends broken HTTP requests and WebSocket frames, thousands a second, and sees whether the server minds.
-
-**[sigv4.py](sigv4.py)** compares the signatures of `libraries/s3` with those of botocore.
-
-All but the last run [for each push](../.github/workflows/playground.yml), on amd64 and arm64. On `master`, the images that have passed are published. A branch `ci/…` is tested without a pull request.
+All tests except `sigv4.py` run on every push in [CI](../.github/workflows/playground.yml) across `amd64` and `arm64`. Passing commits on `master` publish container images; branches matching `ci/*` also run CI without opening a pull request.

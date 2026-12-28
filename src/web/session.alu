@@ -118,7 +118,7 @@ impl Session {
     fn _wait_for_runner(self: &mut Session, runners: &mut Runners) -> Option<Channel> {
         let ticket = runners.join();
         if ticket.is_none() {
-            self.fail("Too many programs are waiting to run. Please try again in a moment.");
+            self.fail("The execution queue is full. Please try again in a moment.");
             return Option::none();
         }
         let ticket = ticket.unwrap();
@@ -162,7 +162,7 @@ impl Session {
 
         while !channel.closed {
             if started.elapsed().total_secs() > MAX_SECONDS {
-                self.fail("The program took too long.");
+                self.fail("Execution timed out.");
                 return false;
             }
 
@@ -226,7 +226,7 @@ impl Session {
         }
 
         if !is_done && self.error.len() == 0 {
-            self.fail("The connection to the runner was lost. Please try again.");
+            self.fail("Lost connection to the runner. Please try again.");
         }
         is_done
     }
@@ -270,7 +270,7 @@ impl Session {
             "compiled" => _replace(&self.transcript.compiled, message.payload),
             "exited" => _replace(&self.transcript.exited, message.payload),
             "artifact" => _replace(&self.artifact, message.payload),
-            "error" => self.error = "The runner has a problem. This is not your fault.",
+            "error" => self.error = "Internal runner error. Please try again.",
             _ => return false
         }
         true
