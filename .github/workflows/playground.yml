@@ -58,7 +58,9 @@ jobs:
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:8080/
 
       - name: End-to-end tests
-        run: uv run tests/e2e.py
+        run: |
+          scripts/alumina.sh # (for its examples)
+          uv run tests/e2e.py
 
       - name: Broken requests
         run: |

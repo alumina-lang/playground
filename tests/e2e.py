@@ -149,7 +149,9 @@ async def upstream_examples():
         assert result.compiled["code"] == 0, (path.name, result.compiled["output"])
         assert result.exited["reason"] is None, (path.name, result.exited)
 
-    await asyncio.gather(*(one(path) for path in sorted((ROOT / "alumina" / "examples").glob("*.alu"))))
+    paths = sorted((ROOT / "alumina" / "examples").glob("*.alu"))
+    assert paths, "scripts/alumina.sh gets them"
+    await asyncio.gather(*(one(path) for path in paths))
 
 
 @test
