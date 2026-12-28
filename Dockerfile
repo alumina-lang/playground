@@ -98,6 +98,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists --mount=type=cache,target=/var/
 COPY --from=build /build/playground-web /usr/local/bin/playground-web
 COPY --from=page /web/dist /usr/local/share/playground
 
+LABEL org.opencontainers.image.source=https://github.com/alumina-lang/playground org.opencontainers.image.licenses=MIT
 USER 47632:47632
 ENV PLAYGROUND_ASSETS=/usr/local/share/playground
 EXPOSE 8080
@@ -133,5 +134,6 @@ EXPOSE 7000
 ENTRYPOINT ["/usr/local/bin/playground-runner"]
 
 FROM runner-base AS runner
+LABEL org.opencontainers.image.source=https://github.com/alumina-lang/playground org.opencontainers.image.licenses=MIT
 COPY --from=alumina /opt/alumina /usr/local
 COPY --from=build /build/playground-runner /usr/local/bin/playground-runner

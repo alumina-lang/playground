@@ -1,0 +1,103 @@
+name: Playground
+
+# Everything is built from nothing each time, which takes a few minutes, but then the packages of Ubuntu
+# and LLVM in the images are the newest ones.
+on:
+  push:
+    branches: [master, "ci/**"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # (On master, one after the other, so that `latest` is the last one.)
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+permissions:
+  contents: read
+
+env:
+  # ghcr.io/alumina-lang/playground-web and -runner
+  IMAGE: ghcr.io/${{ github.repository }}
+  # Compose does not need to say how it built an image, and a plain image is easier to put together.
+  BUILDX_NO_DEFAULT_ATTESTATIONS: 1
+
+jobs:
+  check:
+    name: Check (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, os: ubuntu-24.04}
+          - {arch: arm64, os: ubuntu-24.04-arm}
+    env:
+      COMPOSE_FILE: compose.yaml:compose.s3.yaml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      # (With the tests of the page.)
+      - name: Build
+        run: docker compose build
+
+      - name: Unit tests
+        run: docker build --progress plain --target test .
+
+      - name: Start
+        run: |
+          docker compose up -d
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:8080/
+
+      - name: End-to-end tests
+        run: uv run tests/e2e.py
+
+      - name: Broken requests
+        run: |
+          docker run --rm --network alumina-playground_outside -v ./tests:/tests:ro python:3-alpine \
+            python3 /tests/fuzz.py --url http://web:8080 --seconds 20
+
+      - name: What the servers said
+        if: failure()
+        run: docker compose ps -a; docker compose logs --tail 200
+
+      - name: Kubernetes manifests
+        run: |
+          cp deploy/example/secrets.env.example deploy/example/secrets.env
+          for i in example kind; do kubectl kustomize deploy/$i > /dev/null; done
+
+      # The images that were tested, not others that were built from the same sources.
+      - name: Push the images
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login https://ghcr.io -u ${{ github.actor }} --password-stdin
+          for i in web runner; do
+            docker tag alumina-playground-$i $IMAGE-$i:$GITHUB_SHA-${{ matrix.arch }}
+            docker push -q $IMAGE-$i:$GITHUB_SHA-${{ matrix.arch }}
+          done
+
+  # One tag for both architectures: that of the commit, and `latest`.
+  publish:
+    name: Publish
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login https://ghcr.io -u ${{ github.actor }} --password-stdin
+          for i in web runner; do
+            docker buildx imagetools create -t $IMAGE-$i:$GITHUB_SHA -t $IMAGE-$i:latest \
+              $IMAGE-$i:$GITHUB_SHA-amd64 $IMAGE-$i:$GITHUB_SHA-arm64
+            docker buildx imagetools inspect $IMAGE-$i:$GITHUB_SHA
+          done
