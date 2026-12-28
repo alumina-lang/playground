@@ -9,12 +9,13 @@ resources:
   - ingress.yaml
 components:
   - ../components/user-namespaces
+# (Better than `latest`: the ID of a commit, the same for both. See ../README.md.)
 images:
   - name: alumina-playground-runner
-    newName: registry.example.com/alumina-playground-runner
+    newName: ghcr.io/alumina-lang/playground-runner
     newTag: latest
   - name: alumina-playground-web
-    newName: registry.example.com/alumina-playground-web
+    newName: ghcr.io/alumina-lang/playground-web
     newTag: latest
 replicas:
   - {name: runner, count: 6}

@@ -32,7 +32,9 @@ and open <http://localhost:8080>. The first build compiles the compiler, a few m
 
 ## Put it somewhere
 
-[`deploy/`](deploy/README.md) has everything for Kubernetes.
+[`deploy/`](deploy/README.md) has everything for Kubernetes. The images are `ghcr.io/alumina-lang/playground-web` and `ghcr.io/alumina-lang/playground-runner`, for amd64 and arm64.
+
+The playground before this one, in TypeScript with nsjail, is on the branch [`old`](https://github.com/alumina-lang/playground/tree/old).
 
 ## What is where
 

@@ -11,14 +11,16 @@ It takes any cluster with Linux 5.13 or later on its nodes (6.7 is better: see [
 
 ## Steps
 
-1. Build the images and push them to where the cluster gets them from:
+1. Choose the images. Each commit of `master` that passes the tests is published for amd64 and arm64, as `ghcr.io/alumina-lang/playground-web` and `ghcr.io/alumina-lang/playground-runner`. The tag is the whole ID of the commit, and `latest` is the newest one. Use the commit's: it says what is running, and both images have to be from the same one.
+
+   Or build them yourself:
 
    ```sh
-   docker buildx build --platform linux/amd64 --target web -t registry.example.com/alumina-playground-web:1 --push .
-   docker buildx build --platform linux/amd64 --target runner -t registry.example.com/alumina-playground-runner:1 --push .
+   docker buildx build --platform linux/amd64 --target web -t registry.example.com/playground-web:1 --push .
+   docker buildx build --platform linux/amd64 --target runner -t registry.example.com/playground-runner:1 --push .
    ```
 
-2. Copy `example/`, and change the images, the host in `ingress.yaml`, and `web.env`. Copy `secrets.env.example` to `secrets.env` and fill it in.
+2. Copy `example/`, and change the tag of the images, the host in `ingress.yaml`, and `web.env`. Copy `secrets.env.example` to `secrets.env` and fill it in.
 3. `kubectl apply -k` it.
 
 ## Storage
