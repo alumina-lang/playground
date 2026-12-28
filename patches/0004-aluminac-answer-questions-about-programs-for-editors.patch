@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Tibor Djurica Potpara <tibor.djurica@ojdip.net>
 Date: Mon, 28 Dec 2026 00:30:39 +0100
-Subject: [PATCH 4/4] aluminac: answer questions about programs, for editors
+Subject: [PATCH 4/6] aluminac: answer questions about programs, for editors
 
 The front end and mono can note in a `Trace` what they find out about a program: which scope covers
 which code, the types of expressions and variables, and the functions that method calls lead to.

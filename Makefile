@@ -13,8 +13,15 @@ LIBRARIES = $(call modules,libraries,libraries) $(call modules,$(ALUMINA)/librar
 SERVER = $(filter-out bin::% analyzer=%,$(call modules,src,src))
 SOURCES = $(shell find src libraries $(ALUMINA)/libraries/json $(ALUMINA)/sysroot -name '*.alu')
 
-.PHONY: all test
-all: $(BUILD)/playground-web $(BUILD)/playground-runner $(BUILD)/web/analyzer.wasm $(BUILD)/web/sysroot.bin
+.PHONY: all test page-assets
+all: $(BUILD)/playground-web $(BUILD)/playground-runner page-assets
+
+# What the page is built with (see web/)
+page-assets: $(BUILD)/web/analyzer.wasm $(BUILD)/web/sysroot.bin $(BUILD)/web/version.txt
+
+$(BUILD)/web/version.txt: scripts/versions.env $(ALUMINAC)
+	@mkdir -p $(@D)
+	. ./scripts/versions.env && echo "$$($(ALUMINAC) --version | head -n 1) ($$(echo $$ALUMINA_COMMIT | head -c 8))" > $@
 
 # (Only this one talks to anything outside.)
 $(BUILD)/playground-web: LINK = --link-args -lcurl

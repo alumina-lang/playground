@@ -1,0 +1,55 @@
+# The playground on this machine, on http://localhost:8080:
+#
+#   docker compose up --build
+#
+# The first time, this builds the compiler, which takes a few minutes.
+
+name: alumina-playground
+
+services:
+  web:
+    build:
+      context: .
+      target: web
+    init: true
+    restart: on-failure
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["127.0.0.1:${PORT:-8080}:8080"]
+    networks: [runners, outside]
+    environment:
+      PLAYGROUND_RUNNER_HOST: runner
+      # (compose.s3.yaml has S3 instead.)
+      PLAYGROUND_SHARES_DIR: /shares
+      PLAYGROUND_RUNS_PER_MINUTE: "600"
+    tmpfs: ["/shares:uid=47632,mode=0700"]
+    depends_on: [runner]
+
+  # The same restrictions as in Kubernetes (see deploy/base/runner.yaml). It needs no privileges, and
+  # would not know what to do with them.
+  runner:
+    build:
+      context: .
+      target: runner
+    hostname: playground
+    restart: on-failure
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [runners]
+    tmpfs:
+      - "/work:rw,exec,size=128m,uid=47631,gid=47631,mode=0700"
+      - "/tmp:rw,exec,size=128m,mode=1777"
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    cpus: 2
+    pids_limit: 512
+    deploy:
+      replicas: 2
+
+networks:
+  # (There is no way out of this one.)
+  runners:
+    internal: true
+  outside:

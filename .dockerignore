@@ -4,3 +4,7 @@ alumina
 build
 **/node_modules
 web/dist
+web/src/generated
+deploy
+docs
+*.md

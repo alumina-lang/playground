@@ -48,7 +48,6 @@ struct Web {
     /// How many proxies there are in front of this server, each of which has added the address that
     /// it was contacted from to `X-Forwarded-For`
     proxies: usize,
-    version: &[u8],
 }
 
 /// The entry point of `playground web`
@@ -70,12 +69,11 @@ fn serve() {
             config::number("PLAYGROUND_MAX_WAITING", 64usize)
         ),
         store: Store::from_environment(),
-        run_limiter: Limiter::new(20.0, config::number("PLAYGROUND_RUNS_PER_MINUTE", 30u32) as f64),
+        run_limiter: Limiter::new(20.0, config::number("PLAYGROUND_RUNS_PER_MINUTE", 60u32) as f64),
         share_limiter: Limiter::new(10.0, config::number("PLAYGROUND_SHARES_PER_MINUTE", 6u32) as f64),
         slots: Slots::new(config::number("PLAYGROUND_RUNS_PER_CLIENT", 4i32)),
         secret: _secret(),
         proxies: config::number("PLAYGROUND_PROXIES", 0usize),
-        version: config::string("PLAYGROUND_VERSION", "dev"),
     };
 
     let listener = http::server::listen(port);
@@ -143,7 +141,6 @@ impl Web {
         } else if request.path == "/api/config" && is_get {
             connection.set_header("Cache-Control", "no-cache");
             _respond_json(connection, 200, object!(
-                ("version", self.version),
                 ("sharing", self.store.is_some()),
                 ("max_source", web::jobs::MAX_SOURCE as i32),
             ));

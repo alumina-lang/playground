@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Tibor Djurica Potpara <tibor.djurica@ojdip.net>
 Date: Sun, 27 Dec 2026 23:31:03 +0100
-Subject: [PATCH 1/4] aluminac: WebAssembly (wasm32-wasip1) as a target
+Subject: [PATCH 1/6] aluminac: WebAssembly (wasm32-wasip1) as a target
 
 The width of a pointer follows the target, the basic C ABI of WebAssembly is
 used for extern functions, and the standard library has bindings to wasi-libc.

@@ -1,0 +1,27 @@
+# Shared programs in S3, as in production, with a server for it that keeps everything in memory:
+#
+#   docker compose -f compose.yaml -f compose.s3.yaml up --build
+
+services:
+  web:
+    environment:
+      PLAYGROUND_SHARES_DIR: ""
+      PLAYGROUND_S3_ENDPOINT: http://s3:7070
+      PLAYGROUND_S3_BUCKET: playground
+      PLAYGROUND_S3_ACCESS_KEY: development
+      PLAYGROUND_S3_SECRET_KEY: development
+    depends_on:
+      s3:
+        condition: service_healthy
+
+  s3:
+    image: versity/versitygw:latest
+    networks: [runners]
+    environment:
+      ROOT_ACCESS_KEY: development
+      ROOT_SECRET_KEY: development
+    tmpfs: ["/data"]
+    entrypoint: ["sh", "-c", "mkdir -p /data/playground && exec versitygw posix /data"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 7070"]
+      interval: 1s

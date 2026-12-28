@@ -1,0 +1,41 @@
+# Not every cluster enforces these, so nothing relies on it: programs have no network to begin with.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: runner
+spec:
+  podSelector:
+    matchLabels: {app: runner}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: web}
+      ports:
+        - port: runner
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web
+spec:
+  podSelector:
+    matchLabels: {app: web}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - port: http
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: runner}
+      ports:
+        - port: runner
+    # DNS, for the addresses of the runners and of the storage
+    - ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    # The storage. (If it is not on port 443, or if its addresses are known, change this.)
+    - ports:
+        - {port: 443}

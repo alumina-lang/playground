@@ -59,8 +59,44 @@ RUN scripts/alumina.sh /src/alumina && \
 # ---------------------------------------------------------------------------------------------
 FROM alumina AS build
 
-COPY . /src
+COPY Makefile /src/
+COPY libraries /src/libraries
+COPY src /src/src
 RUN make BUILD=/build all test
+
+# What the page is built with, for `npm run dev` without a toolchain (see README.md)
+FROM scratch AS page-assets
+COPY --from=build /build/web /
+
+# ---------------------------------------------------------------------------------------------
+# page: what browsers get
+# ---------------------------------------------------------------------------------------------
+FROM --platform=$BUILDPLATFORM node:24-slim AS page
+
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY web ./
+COPY --from=page-assets / src/generated/
+RUN npm test && npm run build
+
+# ---------------------------------------------------------------------------------------------
+# web: the server that browsers talk to
+# ---------------------------------------------------------------------------------------------
+FROM ubuntu:24.04 AS web
+
+# (With the lists of packages in a cache, there is nothing to clean up.)
+RUN --mount=type=cache,target=/var/lib/apt/lists --mount=type=cache,target=/var/cache/apt \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcurl4t64 ca-certificates && \
+    find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+COPY --from=build /build/playground-web /usr/local/bin/playground-web
+COPY --from=page /web/dist /usr/local/share/playground
+
+USER 47632:47632
+ENV PLAYGROUND_ASSETS=/usr/local/share/playground
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/playground-web"]
 
 # ---------------------------------------------------------------------------------------------
 # runner: compiles and runs programs. All that is in here can be seen by them.
@@ -89,8 +125,8 @@ USER 47631:47631
 WORKDIR /work
 ENV ALUMINA_SYSROOT=/usr/local/share/alumina PLAYGROUND_ALUMINAC=/usr/local/bin/aluminac
 EXPOSE 7000
-ENTRYPOINT ["/usr/local/bin/playground", "runner"]
+ENTRYPOINT ["/usr/local/bin/playground-runner"]
 
 FROM runner-base AS runner
 COPY --from=alumina /opt/alumina /usr/local
-COPY --from=build /build/playground /usr/local/bin/playground
+COPY --from=build /build/playground-runner /usr/local/bin/playground-runner

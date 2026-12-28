@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tibor Djurica Potpara <tibor.djurica@ojdip.net>
+Date: Mon, 28 Dec 2026 00:56:49 +0100
+Subject: [PATCH 5/6] aluminac: assembly for x86 in Intel's syntax
+
+With `-masm=intel`, as in GCC and Clang.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ README.md                |  2 +-
+ src/aluminac/llvm.alu    | 10 ++++++++++
+ src/aluminac/main.alu    | 10 ++++++++++
+ tests/aluminac/driver.sh |  1 +
+ 4 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/README.md b/README.md
+index ba8a0b87..f5e18711 100644
+--- a/README.md
++++ b/README.md
+@@ -268,7 +268,7 @@ Of a directory, all files are used, and are modules named after their path in it
+ - `--cfg coroutines`: coroutines (e.g. [`examples/coroutines.alu`](./examples/coroutines.alu))
+ - `-Z deny-warnings`, `-Z allow-warnings`: warnings are errors, or not shown
+ - `--cfg <key>[=<value>]`: conditional compilation (`#[cfg(...)]`)
+-- `--emit-llvm`, `-S`, `-c`: LLVM IR, assembly or an object file instead of a program
++- `--emit-llvm`, `-S`, `-c`: LLVM IR, assembly (with `-masm=intel` in Intel's syntax) or an object file instead of a program
+ 
+ `aluminac --help` lists them all.
+ 
+diff --git a/src/aluminac/llvm.alu b/src/aluminac/llvm.alu
+index 1592a0d1..204b1721 100644
+--- a/src/aluminac/llvm.alu
++++ b/src/aluminac/llvm.alu
+@@ -885,5 +885,15 @@ extern "C" fn LLVMAddModuleFlag(
+ 
+ extern "C" fn LLVMValueAsMetadata(val: LLVMValueRef) -> LLVMMetadataRef;
+ 
++// === Support.h ===
++extern "C" fn LLVMParseCommandLineOptions(argc: libc::c_int, argv: &&c_char, overview: &c_char);
++
+ // === Helper functions ===
+ 
++/// Write assembly for x86 in Intel's syntax from now on. (There is only an option for it, which is
++/// read when the target machine is created.)
++fn use_intel_syntax() {
++    let args = [std::ffi::c_str!("aluminac"), std::ffi::c_str!("-x86-asm-syntax=intel")];
++    LLVMParseCommandLineOptions(args.len() as libc::c_int, &args[0], std::ffi::c_str!(""));
++}
++
+diff --git a/src/aluminac/main.alu b/src/aluminac/main.alu
+index dda3052f..c789705c 100644
+--- a/src/aluminac/main.alu
++++ b/src/aluminac/main.alu
+@@ -51,6 +51,8 @@ struct CompilerOptions {
+     target_triple: Option<&[u8]>,
+     /// CPU given with `--target-cpu` (`native` for the host's).
+     target_cpu: Option<&[u8]>,
++    /// Assembly for x86 in Intel's syntax (`-masm=intel`)
++    intel_syntax: bool,
+     extra_link_args: &[u8],
+     /// What to do with warnings that no attribute is about.
+     warnings: LintAction,
+@@ -76,6 +78,7 @@ impl CompilerOptions {
+             cfg: CfgSet::new(),
+             target_triple: Option::none(),
+             target_cpu: Option::none(),
++            intel_syntax: false,
+             extra_link_args: "",
+             warnings: LintAction::Warn,
+             json: false,
+@@ -309,6 +312,9 @@ impl Compiler {
+         }
+ 
+         // Code generation
++        if self.options.intel_syntax {
++            aluminac::llvm::use_intel_syntax();
++        }
+         let ctx = aluminac::codegen::generate(
+             &self.front.arena,
+             &self.front.diag,
+@@ -587,6 +593,9 @@ fn parse_args(args: &[&[u8]]) -> (CompilerOptions, Vector<SourceArg>) {
+             "--no-sysroot" => options.sysroot = Option::some(""),
+             "--target" => options.target_triple = Option::some(value!(arg)),
+             "--target-cpu" => options.target_cpu = Option::some(value!(arg)),
++            // (As in GCC and Clang)
++            "-masm=intel" => options.intel_syntax = true,
++            "-masm=att" => options.intel_syntax = false,
+             "--cfg" => options.cfg.add_spec(value!(arg)),
+             "--test" => {
+                 // `--test` implies `--cfg test`, as in alumina-boot.
+@@ -830,6 +839,7 @@ const USAGE: &[u8] = std::concat!(
+     "  --target <triple>   Target triple (default: the host)\n",
+     "  --target-cpu <cpu>  CPU to compile for, `native` for the host's (default:\n",
+     "                      programs run on any CPU of the architecture)\n",
++    "  -masm=<att|intel>   Syntax of assembly for x86 (default: att)\n",
+     "  --cfg <key[=value]> Set a conditional compilation key\n",
+     "  --test              Build the unit test runner\n",
+     "  --link-args <args>  Extra arguments for the linker\n",
+diff --git a/tests/aluminac/driver.sh b/tests/aluminac/driver.sh
+index 8fa59c0f..391258d2 100755
+--- a/tests/aluminac/driver.sh
++++ b/tests/aluminac/driver.sh
+@@ -121,6 +121,7 @@ case "$(uname -m)" in
+     *) other=x86_64-unknown-linux-gnu ;;
+ esac
+ check target_cpu_not_native 1 "is for the host" "$ALUMINAC" hello.alu --target "$other" --target-cpu native -c -o other.o
++check intel_syntax 0 "mov	eax, 1" "$ALUMINAC" no_main.alu --target x86_64-unknown-linux-gnu -S -masm=intel -o /dev/stdout
+ # (Paths are quoted for the shell, and the runtime support of coroutines is
+ # linked.)
+ cat > coroutine.alu <<'ALU'

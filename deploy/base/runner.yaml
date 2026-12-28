@@ -1,0 +1,81 @@
+# Compiles and runs programs that anybody could have written, one at a time, so the number of
+# replicas is the number of programs that can run at once.
+#
+# What keeps the programs in is in the runner itself (see docs/security.md) and does not depend on
+# anything here. What is here is so that there would be nothing to be had if that failed: no
+# credentials, no privileges, nothing that lasts, and (where network policies are enforced) no
+# network.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: runner
+spec:
+  replicas: 4
+  selector:
+    matchLabels: {app: runner}
+  strategy:
+    rollingUpdate: {maxUnavailable: 25%, maxSurge: 25%}
+  template:
+    metadata:
+      labels: {app: runner}
+    spec:
+      # Programs can see this.
+      hostname: playground
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # A run that has begun can end first.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 47631
+        runAsGroup: 47631
+        fsGroup: 47631
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: runner}
+      containers:
+        - name: runner
+          image: alumina-playground-runner
+          ports:
+            - {name: runner, containerPort: 7000}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          # The runner ends a program that uses more than 512 MiB, or 768 MiB to compile, but it can
+          # only look every few milliseconds, and files are in memory too. If this limit is reached
+          # nevertheless, the container is started again, and only that one run is lost.
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "2", memory: 1536Mi}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: tmp, mountPath: /tmp}
+          readinessProbe:
+            tcpSocket: {port: runner}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: runner}
+            periodSeconds: 20
+            failureThreshold: 3
+      volumes:
+        - name: work
+          emptyDir: {medium: Memory, sizeLimit: 128Mi}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 128Mi}
+---
+# Without an address of its own: the name resolves to all of the runners, and the web server looks for
+# one that is free.
+apiVersion: v1
+kind: Service
+metadata:
+  name: runner
+spec:
+  clusterIP: None
+  selector: {app: runner}
+  ports:
+    - {name: runner, port: 7000}

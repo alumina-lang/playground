@@ -1,7 +1,6 @@
 import type { Job, Result } from "./job";
 
 export interface Config {
-  version: string;
   sharing: boolean;
   max_source: number;
 }

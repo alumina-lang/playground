@@ -100,6 +100,10 @@ impl Session {
         channel.send(Kind::Json, text[..]);
         text.free();
 
+        if self.socket.is_some() {
+            // (What came together with the job is here already, so `poll` would not tell.)
+            self._take_messages(&self._early);
+        }
         channel.send_encoded(self._early[..]);
         if self.socket.is_none() {
             if stdin.len() > 0 {

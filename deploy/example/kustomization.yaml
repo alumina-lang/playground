@@ -1,0 +1,27 @@
+# Copy this directory, and change what is in it:
+#
+#   kubectl apply -k deploy/example
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: alumina-playground
+resources:
+  - ../base
+  - ingress.yaml
+components:
+  - ../components/user-namespaces
+images:
+  - name: alumina-playground-runner
+    newName: registry.example.com/alumina-playground-runner
+    newTag: latest
+  - name: alumina-playground-web
+    newName: registry.example.com/alumina-playground-web
+    newTag: latest
+replicas:
+  - {name: runner, count: 6}
+configMapGenerator:
+  - name: web
+    envs: [web.env]
+# (Or with whatever else you make secrets with.)
+secretGenerator:
+  - name: web
+    envs: [secrets.env]

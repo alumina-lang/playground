@@ -18,6 +18,7 @@ import { applyFix, intelligence, renderDiagnostic, reveal, showDiagnostics } fro
 import { findFixes } from "./editor/fixes";
 import { linkable } from "./editor/links";
 import { EXAMPLES, findExample, loadExample, type Example } from "./examples";
+import version from "./generated/version.txt?raw";
 import { addKeys, followKeyboard } from "./keys";
 import { Library } from "./library";
 import { Listing } from "./listings";
@@ -589,7 +590,7 @@ followKeyboard();
 void openFirst().then(() => {
   if (matchMedia("(hover: hover)").matches) editor.focus();
 });
+find("status-version").textContent = version.trim();
 void getConfig().then((result) => {
   config = result;
-  find("status-version").textContent = result.version;
 }, () => toast("The server cannot be reached, so programs cannot be run."));

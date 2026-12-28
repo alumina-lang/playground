@@ -205,7 +205,8 @@ impl Runner {
         }
         switch action {
             "check" => args.push("--check"),
-            "asm" => args.push("-S"),
+            // (The syntax only makes a difference for x86.)
+            "asm" => args.extend_from_slice(&["-S", "-masm=intel"]),
             "llvm-ir" => args.push("--emit-llvm"),
             "test" => args.push("--test"),
             _ => {}

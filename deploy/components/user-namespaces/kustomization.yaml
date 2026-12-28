@@ -1,0 +1,8 @@
+# Gives the pods user namespaces of their own: even root in one is nobody on the node. This takes
+# Kubernetes 1.33 or later, containerd 2 or CRI-O, and Linux 6.3 or later.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target: {kind: Deployment}
+    patch: |
+      - {op: add, path: /spec/template/spec/hostUsers, value: false}

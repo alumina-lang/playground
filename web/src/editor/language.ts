@@ -162,7 +162,11 @@ export const assembly = StreamLanguage.define<{ isStart: boolean }>({
       if (stream.match(/^\.\w+/)) return "meta";
       if (stream.match(/^[\w.]+/)) return "keyword";
     }
-    if (stream.match(/^%\w+/) || stream.match(/^(?:[xwvqdsb]\d{1,2}|sp|[xw]zr|lr)\b/)) return "register";
+    if (stream.match(/^(?:[xwvqdsb]\d{1,2}|sp|[xw]zr|lr)\b/)
+      || stream.match(/^(?:[re]?(?:[abcd]x|[sd]i|[sb]p|ip)|[abcd][lh]|[sd]il|[sb]pl|r\d{1,2}[dwb]?|[xyz]mm\d{1,2}|k[0-7]|[cdefgs]s)\b/)) {
+      return "register";
+    }
+    if (stream.match(/^(?:(?:byte|[dq]?word|[xyz]mmword) ptr|offset|short)\b/)) return "keyword";
     if (stream.match(/^[$#]?-?(?:0x[\da-fA-F]+|\d+)\b/)) return "number";
     if (stream.match(/^[A-Za-z_.][\w.]*(?:::[^\s,()]+)*/)) return "variable";
     stream.next();
