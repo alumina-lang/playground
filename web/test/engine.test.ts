@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, test } from "vitest";
 import { Engine } from "../src/analyzer/engine";
+import { findFixes } from "../src/editor/fixes";
 
 const generated = (name: string) => readFileSync(new URL(`../src/generated/${name}`, import.meta.url));
 
@@ -132,4 +133,36 @@ test("after a crash, everything still works", async () => {
   // This offset is far outside of the module's memory and causes a trap.
   await expect(engine.documentation("fn main() {}", 0, [0, 4_000_000_000, 4_000_000_001])).rejects.toThrow();
   expect((await engine.analyze("fn main() {}")).symbols).toHaveLength(1);
+});
+
+describe("quick fixes", () => {
+  /** Apply the only quick fix of the first diagnostic that contains `text`. Returns undefined if it has none. */
+  async function fix(source: string, text: string): Promise<string | undefined> {
+    const diagnostic = (await engine.analyze(source)).diagnostics.find(({ message }) => message.includes(text));
+    const fixes = findFixes(source, diagnostic!, 0);
+    expect(fixes.length).toBeLessThanOrEqual(1);
+    if (!fixes.length) return undefined;
+    const [{ from, to, insert }] = fixes[0].changes;
+    return source.slice(0, from) + insert + source.slice(to);
+  }
+
+  test("import a name", async () => {
+    const source = "fn main() { let _ = Vector::new::<i32>(); }";
+    expect(await fix(source, "Vector")).toBe(`use std::collections::Vector;\n\n${source}`);
+  });
+
+  test("do not add an import that the hint says to remove", async () => {
+    const body = "Result::ok(Option::some(1)?)";
+    const source = `use std::option::try;\nfn f() -> Result<i32, i32> { ${body} }\nfn main() { let _ = f(); }`;
+    expect(await fix(source, "type hint required")).toBeUndefined();
+  });
+
+  test("correct a misspelled name", async () => {
+    expect(await fix("fn main() { let count = 1; let _ = coutn; }", "coutn")).toBe("fn main() { let count = 1; let _ = count; }");
+    expect(await fix("fn main() { printn!(\"a\"); }", "printn")).toBe("fn main() { print!(\"a\"); }");
+  });
+
+  test("rename an unused variable", async () => {
+    expect(await fix("fn main() { let foo = 1; }", "unused")).toBe("fn main() { let _foo = 1; }");
+  });
 });

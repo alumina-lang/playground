@@ -54,6 +54,6 @@ fn main() -> Result<(), Error> {
     }
 
     socket.shutdown(Shutdown::Write)?;
-    server.join().unwrap()?;
+    server.join()?;
     Result::ok(())
 }

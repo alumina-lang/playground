@@ -33,7 +33,7 @@ fn main() {
         orders.send(i).unwrap();
     }
     orders.close();
-    kitchen.join().unwrap();
+    kitchen.join();
 
     // Distribute work across a fixed number of threads with a thread pool.
     let pool = ThreadPool::unbounded(4);
@@ -65,7 +65,7 @@ fn main() {
         }));
     }
     for clerk in clerks.iter_mut() {
-        clerk.join().unwrap();
+        clerk.join();
     }
     println!("the balance is {}", balance);
 }

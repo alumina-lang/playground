@@ -27,7 +27,8 @@ export function findFixes(text: string, diagnostic: Diagnostic, importAt: number
 
   for (const { level, message: hint } of related) {
     if (level !== "hint") continue;
-    for (const [, path] of hint.matchAll(/`use ([\w:]+);`/g)) {
+    // Other hints mention an import that should be removed.
+    for (const [, path] of hint.matchAll(/\badd `use ([\w:]+);`/g)) {
       const isFirst = importAt === 0 && !/^\s*(?:use |$)/.test(text.split("\n", 1)[0]);
       fixes.push({
         name: `Add use ${path}`,
@@ -39,9 +40,12 @@ export function findFixes(text: string, diagnostic: Diagnostic, importAt: number
     if (similar && wrong) {
       const at = findWord(text, wrong[1], range.from, range.to);
       if (at >= 0) {
+        // The hint includes the `!` of a macro, but the name in the message does not.
+        const end = at + wrong[1].length;
+        const to = similar[1].endsWith("!") && text[end] === "!" ? end + 1 : end;
         fixes.push({
           name: `Change to ${similar[1]}`,
-          changes: [{ from: at, to: at + wrong[1].length, insert: similar[1] }],
+          changes: [{ from: at, to, insert: similar[1] }],
         });
       }
     }

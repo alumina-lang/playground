@@ -48,7 +48,7 @@ fn test_tcp(name: &[u8], bind_to: &[u8], connect_to: &[u8]) {
     defer buf.free();
     stream.read_to_end(&buf).unwrap();
     stream.close().unwrap();
-    check(name, server.join().unwrap() && buf[..] as &[u8] == "ping");
+    check(name, server.join() && buf[..] as &[u8] == "ping");
 }
 
 fn local_port(fd: libc::c_int) -> u16 {
@@ -165,7 +165,7 @@ fn test_race() {
         libc::close(fd);
     }
     *std::intrinsics::volatile(&done) = true;
-    let _ = swapper.join();
+    swapper.join();
     check("no race between validating and using an address", !escaped);
 }
 

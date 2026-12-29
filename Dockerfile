@@ -20,11 +20,11 @@ COPY scripts/fetch.sh scripts/versions.env /opt/scripts/
 RUN set -eu; . /opt/scripts/versions.env; fetch=/opt/scripts/fetch.sh; cd /tmp; \
     case $(uname -m) in \
     x86_64) \
-        aluminac=d37c4ef1aac215b939053b07096b7770423cf93bcfd42876d16204e3331d4810 \
+        aluminac=8bf51ece9d01e85088a6c75b35b40ec6ba0c307a41bca5193031f86d957a1a0d \
         cli=x64 cli_sum=d38d9a22ef398489e1eb291b2dea41467487020fe8280c2311dbbad9ba663a34 \
         wasi=x86_64 wasi_sum=b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4 ;; \
     aarch64) \
-        aluminac=ba9e341644935d6807243ee4be46f37e32be4cca586d664b86eebd22b4ac8cf0 \
+        aluminac=daa755d35a26f455877194116b442164bc79391c2cfd92b037238e700e53765f \
         cli=arm64 cli_sum=519e8648004a725a3bb566bdb3f3134946df4c9d7fcda6be5cf67d237d2b0921 \
         wasi=arm64 wasi_sum=f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971 ;; \
     esac; \
